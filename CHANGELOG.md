@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.3 - 2026-12-31
+
 - Moving a torrent's data to the Trash leaves files you chose to skip alone, in case something of yours has the same name
 - Quitting right after removing torrents no longer brings some of them back
 - If finished data can't be moved to its folder, you're told and it's tried again the next time the app opens
