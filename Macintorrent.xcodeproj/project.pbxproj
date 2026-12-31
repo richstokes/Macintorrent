@@ -291,6 +291,16 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
+				OTHER_CFLAGS = (
+					"$(inherited)",
+					"-ffile-prefix-map=$(MACINTORRENT_DEPS)=deps",
+					"-ffile-prefix-map=$(SRCROOT)=.",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-file-prefix-map",
+					"$(SRCROOT)=.",
+				);
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -398,6 +408,16 @@
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
+				OTHER_CFLAGS = (
+					"$(inherited)",
+					"-ffile-prefix-map=$(MACINTORRENT_DEPS)=deps",
+					"-ffile-prefix-map=$(SRCROOT)=.",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-file-prefix-map",
+					"$(SRCROOT)=.",
+				);
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;

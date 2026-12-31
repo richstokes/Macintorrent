@@ -15,6 +15,9 @@ settings:
     MACINTORRENT_DEPS: $(HOME)/Library/Caches/Macintorrent-build/deps
     # The native dependencies are only built for this Mac's architecture.
     ONLY_ACTIVE_ARCH: YES
+    # Keeps the builder's home folder out of the binary.
+    OTHER_CFLAGS: [$(inherited), "-ffile-prefix-map=$(MACINTORRENT_DEPS)=deps", "-ffile-prefix-map=$(SRCROOT)=."]
+    OTHER_SWIFT_FLAGS: [$(inherited), -file-prefix-map, "$(SRCROOT)=."]
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
     ENABLE_HARDENED_RUNTIME: YES

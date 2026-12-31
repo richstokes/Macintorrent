@@ -19,7 +19,7 @@ DL="$BUILD_ROOT/dl"
 SRC="$BUILD_ROOT/src"
 PREFIX="$BUILD_ROOT/deps"
 # Bump RECIPE when the build flags below change.
-RECIPE=2
+RECIPE=3
 STAMP="$PREFIX/.stamp"
 WANT="lt=$LT_VERSION boost=$BOOST_VERSION ssl=$SSL_VERSION arch=$ARCH target=$MACOSX_DEPLOYMENT_TARGET recipe=$RECIPE"
 
@@ -42,6 +42,9 @@ fetch() { # url sha
   fi
 }
 
+# Keeps the builder's home folder out of the binary (assertions record file names).
+PATHMAP="-ffile-prefix-map=$BUILD_ROOT=."
+
 LOG="$BUILD_ROOT/deps-build.log"
 run() { "$@" >>"$LOG" 2>&1 || { echo "error: '$1' failed, last lines of $LOG:" >&2; tail -40 "$LOG" >&2; exit 1; }; }
 
@@ -60,7 +63,7 @@ tar xf "$DL/openssl-$SSL_VERSION.tar.gz" -C "$SRC"
 cd "$SRC/openssl-$SSL_VERSION"
 # openssldir points at the CA bundle macOS ships, so HTTPS trackers validate.
 run ./Configure "darwin64-$ARCH-cc" no-shared no-tests no-apps no-docs no-legacy no-module \
-  --prefix="$PREFIX" --libdir=lib --openssldir=/private/etc/ssl
+  --prefix="$PREFIX" --libdir=lib --openssldir=/private/etc/ssl "$PATHMAP"
 run make -j"$JOBS" build_libs
 run make install_dev
 
@@ -89,6 +92,7 @@ sed -i '' 's/, pe_support(false)/, pe_support(true)/' "$PEER_SRC"
 grep -q ', pe_support(true)' "$PEER_SRC" || { echo "error: the encryption patch no longer applies" >&2; exit 1; }
 run cmake -S "$SRC/libtorrent-rasterbar-$LT_VERSION" -B "$SRC/lt-build" -G "$GENERATOR" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 \
+  -DCMAKE_C_FLAGS="$PATHMAP" -DCMAKE_CXX_FLAGS="$PATHMAP" \
   -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
   -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PREFIX_PATH="$PREFIX" \
   -DBoost_DIR="$PREFIX/lib/cmake/Boost" \
