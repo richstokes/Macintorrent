@@ -4,7 +4,8 @@ Newest first.
 
 ## Unreleased
 
-Nothing yet.
+- Fixed downloads and magnet links finding no peers while a VPN is connected
+- A VPN that connects while the app is open is picked up
 
 ## 0.1.1 - 2026-12-31
 

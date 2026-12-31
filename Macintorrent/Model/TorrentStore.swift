@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import Observation
 import OSLog
 
@@ -64,6 +65,7 @@ final class TorrentStore {
     @ObservationIgnored private var loadedBlocklist: String?
     @ObservationIgnored private var watchBusy = false
     @ObservationIgnored private var restoredCount = 0
+    @ObservationIgnored private var networkTask: Task<Void, Never>?
     @ObservationIgnored private(set) var isLoaded = false
     /// A poll that was already in flight must not bring a removed torrent back.
     @ObservationIgnored private var removed: Set<Torrent.ID> = []
@@ -104,6 +106,7 @@ final class TorrentStore {
                 port: port, proxyPassword: settings.proxyPassword, blocklist: blocklist
             )
             isReady = true
+            networkTask = Task { [weak self] in await self?.followNetworkChanges() }
             // Fetches a fresh copy without holding anything up. The saved one is in force until then.
             Task { await self.reloadBlocklist() }
             let waiting = queuedURLs
@@ -125,8 +128,24 @@ final class TorrentStore {
 
     func shutdown() async {
         pollTask?.cancel()
+        networkTask?.cancel()
         saveLibrary()
         await engine.shutdown()
+    }
+
+    /// libtorrent notices network changes itself, but macOS can announce one before the routes are
+    /// in place. Looking again a little later makes sure a VPN that just connected gets used.
+    private func followNetworkChanges() async {
+        var refresh: Task<Void, Never>?
+        for await path in NWPathMonitor() {
+            log.info("Network changed: \(path.availableInterfaces.map(\.name).joined(separator: ", "), privacy: .public)")
+            refresh?.cancel()
+            refresh = Task {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { await engine.refreshNetwork() }
+            }
+        }
+        refresh?.cancel()
     }
 
     private func tick() async {

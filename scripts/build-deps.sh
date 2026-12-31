@@ -4,6 +4,7 @@
 # the source tree so that Dropbox/iCloud/git never see it.
 set -euo pipefail
 
+PATCHES="$(cd "$(dirname "$0")" && pwd)/patches"
 BUILD_ROOT="${MACINTORRENT_BUILD_ROOT:-$HOME/Library/Caches/Macintorrent-build}"
 export MACOSX_DEPLOYMENT_TARGET=26.0
 
@@ -19,7 +20,7 @@ DL="$BUILD_ROOT/dl"
 SRC="$BUILD_ROOT/src"
 PREFIX="$BUILD_ROOT/deps"
 # Bump RECIPE when the build flags below change.
-RECIPE=4
+RECIPE=5
 STAMP="$PREFIX/.stamp"
 WANT="lt=$LT_VERSION boost=$BOOST_VERSION ssl=$SSL_VERSION arch=$ARCH target=$MACOSX_DEPLOYMENT_TARGET recipe=$RECIPE"
 
@@ -94,6 +95,9 @@ tar xf "$DL/libtorrent-rasterbar-$LT_VERSION.tar.gz" -C "$SRC"
 PEER_SRC="$SRC/libtorrent-rasterbar-$LT_VERSION/src/torrent_peer.cpp"
 sed -i '' 's/, pe_support(false)/, pe_support(true)/' "$PEER_SRC"
 grep -q ', pe_support(true)' "$PEER_SRC" || { echo "error: the encryption patch no longer applies" >&2; exit 1; }
+# libtorrent skips the default route of most VPNs on macOS, takes the VPN for a local network
+# and tries to reach the internet around it. Nothing works then, magnet links least of all.
+run patch -p1 -d "$SRC/libtorrent-rasterbar-$LT_VERSION" -i "$PATCHES/libtorrent-vpn-routes.patch"
 run cmake -S "$SRC/libtorrent-rasterbar-$LT_VERSION" -B "$SRC/lt-build" -G "$GENERATOR" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 \
   -DCMAKE_C_FLAGS="$PATHMAP" -DCMAKE_CXX_FLAGS="$PATHMAP" \

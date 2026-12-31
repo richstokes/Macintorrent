@@ -49,6 +49,8 @@ actor TorrentEngine {
         engine = nil
     }
 
+    func refreshNetwork() { engine?.refreshNetwork() }
+
     func apply(_ preferences: Preferences, alternate: Bool, port: Int, proxyPassword: String) {
         let old = self.preferences
         self.preferences = preferences

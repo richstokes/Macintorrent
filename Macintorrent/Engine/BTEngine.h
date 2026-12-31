@@ -227,6 +227,8 @@ NS_SWIFT_NAME(TorrentCreationOptions)
 - (void)applySettings:(NSDictionary<NSString *, id> *)settings;
 /// Drops every peer and connects again, so that a stricter policy covers existing connections.
 - (void)reconnectPeers;
+/// Looks at the network interfaces and routes again.
+- (void)refreshNetwork;
 - (void)applyPerTorrentMaxConnections:(NSInteger)maxConnections maxUploads:(NSInteger)maxUploads enablePEX:(BOOL)enablePEX;
 /// Replaces the IP blocklist and drops connected peers that it covers. nil blocks nothing.
 - (void)setBlocklist:(nullable BTBlocklist *)blocklist;

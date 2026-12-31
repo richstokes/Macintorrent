@@ -1,0 +1,34 @@
+--- a/src/enum_net.cpp
++++ b/src/enum_net.cpp
+@@ -517,7 +517,7 @@
+ 			rti_info[i] = sa;
+ 
+ #define ROUNDUP(a) \
+-	((a) > 0 ? (1 + (((a) - 1) | (sizeof(long) - 1))) : sizeof(long))
++	((a) > 0 ? (1 + (((a) - 1) | (sizeof(std::uint32_t) - 1))) : sizeof(std::uint32_t))
+ 
+ 			sa = reinterpret_cast<sockaddr*>(reinterpret_cast<char*>(sa) + ROUNDUP(sa->sa_len));
+ 
+@@ -525,10 +525,20 @@
+ 		}
+ 
+ 		sa = rti_info[RTAX_GATEWAY];
+-		if (sa == nullptr
++#ifdef __APPLE__
++		// Point-to-point VPNs have a link as their gateway rather than an address.
++		// Routes scoped to an interface (such as Wi-Fi's while a VPN is up) and routes
++		// to a single host say nothing about where internet traffic goes.
++		if (rtm->rtm_flags & (RTF_IFSCOPE | RTF_HOST)) return false;
++		bool const valid_gateway = sa != nullptr
++			&& (valid_addr_family(sa->sa_family) || sa->sa_family == AF_LINK);
++#else
++		bool const valid_gateway = sa != nullptr && valid_addr_family(sa->sa_family);
++#endif
++		if (!valid_gateway
+ 			|| rti_info[RTAX_DST] == nullptr
+ 			|| rti_info[RTAX_NETMASK] == nullptr
+-			|| !valid_addr_family(sa->sa_family))
++			|| !valid_addr_family(rti_info[RTAX_DST]->sa_family))
+ 			return false;
+ 
+ 		rt_info->gateway = sockaddr_to_address(rti_info[RTAX_GATEWAY]);

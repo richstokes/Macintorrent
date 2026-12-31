@@ -896,6 +896,10 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
     _session->apply_settings(std::move(pack));
 }
 
+- (void)refreshNetwork {
+    if (_session) _session->reopen_network_sockets({});
+}
+
 - (void)reconnectPeers {
     if (!_session) return;
     _session->pause();
