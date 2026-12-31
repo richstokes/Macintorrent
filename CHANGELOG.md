@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.4 - 2026-12-31
+
 - Quick changes to which files to download, or their priority, no longer undo each other
 - Commands such as Remove and Pause only apply to selected torrents you can see, not ones hidden by a filter or search
 - Torrents added from the watched folder no longer change what's selected
