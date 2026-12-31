@@ -1,0 +1,20 @@
+.DS_Store
+
+# Build output
+dist/
+build/
+DerivedData/
+*.dmg
+*.log
+
+# Xcode per-user state
+xcuserdata/
+*.xcuserstate
+
+# Signing keys and local secrets
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+.env
+.env.*

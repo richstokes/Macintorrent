@@ -1,0 +1,149 @@
+import Foundation
+import UniformTypeIdentifiers
+
+extension UTType {
+    nonisolated static let torrent = UTType(importedAs: "org.bittorrent.torrent", conformingTo: .data)
+}
+
+nonisolated enum DataTrasher {
+    /// Moves a torrent's data to the Trash. Returns a message if something was left behind.
+    ///
+    /// A torrent's folder can hold files that aren't part of it (say a torrent called
+    /// "Movies" saved next to an existing Movies folder). The whole folder only goes when
+    /// everything inside belongs to the torrent.
+    @concurrent
+    static func trash(
+        files: [String], in savePath: String,
+        using remove: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) async -> String? {
+        let fm = FileManager.default
+        let root = URL(filePath: savePath, directoryHint: .isDirectory).standardizedFileURL
+        let rootPath = root.path(percentEncoded: false)
+        let owned = files.map { root.appending(path: $0).standardizedFileURL }
+            .filter { $0.path(percentEncoded: false).hasPrefix(rootPath) }
+        var failures: [String] = []
+
+        func trash(_ url: URL) {
+            guard fm.fileExists(atPath: url.path(percentEncoded: false)) else { return }
+            do { try remove(url) } catch { failures.append(error.localizedDescription) }
+        }
+
+        let ownedPaths = Set(owned.map { $0.path(percentEncoded: false) })
+        let tops = Set(files.compactMap { $0.split(separator: "/").first.map(String.init) })
+        for top in tops {
+            let url = root.appending(path: top).standardizedFileURL
+            let topPath = url.path(percentEncoded: false)
+            if ownedPaths.contains(topPath) || containsOnly(ownedPaths, url) {
+                trash(url)
+            } else {
+                for file in owned where file.path(percentEncoded: false).hasPrefix(topPath + "/") { trash(file) }
+            }
+        }
+        return failures.first
+    }
+
+    private static func containsOnly(_ owned: Set<String>, _ folder: URL) -> Bool {
+        let base = folder.path(percentEncoded: false)
+        guard let walker = FileManager.default.enumerator(atPath: base) else { return false }
+        for case let relative as String in walker {
+            guard walker.fileAttributes?[.type] as? FileAttributeType != .typeDirectory else { continue }
+            if (relative as NSString).lastPathComponent == ".DS_Store" { continue }
+            let joined = (base as NSString).appendingPathComponent(relative)
+            if !owned.contains(joined) { return false }
+        }
+        return true
+    }
+}
+
+nonisolated enum WatchFolder {
+    @concurrent
+    static func scan(_ path: String) async -> [(URL, Data)] {
+        let folder = URL(filePath: path, directoryHint: .isDirectory)
+        let contents = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return contents.compactMap { url in
+            guard url.pathExtension.lowercased() == "torrent" else { return nil }
+            // Something may still be writing it.
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            guard modified.timeIntervalSinceNow < -2 else { return nil }
+            return (try? Data(contentsOf: url)).map { (url, $0) }
+        }
+    }
+
+    static func markHandled(_ url: URL, trash: Bool) -> Bool {
+        do {
+            if trash {
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            } else {
+                var target = url.appendingPathExtension("added")
+                if FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) {
+                    target = url.appendingPathExtension("\(Int(Date.now.timeIntervalSince1970)).added")
+                }
+                try FileManager.default.moveItem(at: url, to: target)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+nonisolated enum Blocklist {
+    enum Failure: LocalizedError {
+        case empty, server(Int)
+        var errorDescription: String? {
+            switch self {
+            case .empty: "The list has no usable rules."
+            case .server(let status): "The server answered with error \(status)."
+            }
+        }
+    }
+
+    /// The copy saved by the last successful download.
+    @concurrent
+    static func cached() async -> IPBlocklist? {
+        guard let data = try? Data(contentsOf: AppEnvironment.blocklistCache) else { return nil }
+        return try? parse(data)
+    }
+
+    /// Fetches and parses a list, then saves it for next time. A list without rules throws,
+    /// so a broken download never replaces a good list.
+    @concurrent
+    static func refresh(_ source: String) async throws -> IPBlocklist {
+        let data = try await load(source)
+        let list = try parse(data)
+        try? data.write(to: AppEnvironment.blocklistCache, options: .atomic)
+        return list
+    }
+
+    static func parse(_ data: Data) throws -> IPBlocklist {
+        let list = IPBlocklist(data: try gunzip(data))
+        guard list.ruleCount > 0 else { throw Failure.empty }
+        return list
+    }
+
+    /// Reads a list from a URL or file path as is, usually gzipped.
+    private static func load(_ source: String) async throws -> Data {
+        if let url = URL(string: source), ["http", "https"].contains(url.scheme?.lowercased()) {
+            let (body, response) = try await URLSession.shared.data(from: url)
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw Failure.server(http.statusCode) }
+            return body
+        }
+        return try Data(contentsOf: URL(filePath: (source as NSString).expandingTildeInPath))
+    }
+
+    static func gunzip(_ data: Data) throws -> Data {
+        let bytes = [UInt8](data)
+        guard bytes.count > 18, bytes[0] == 0x1f, bytes[1] == 0x8b, bytes[2] == 8 else { return data }
+        // Foundation inflates raw deflate, so step over the gzip header and trailer.
+        let flags = bytes[3]
+        var offset = 10
+        if flags & 4 != 0 { offset += 2 + Int(bytes[10]) + Int(bytes[11]) << 8 }
+        for flag: UInt8 in [8, 16] where flags & flag != 0 {
+            while offset < bytes.count, bytes[offset] != 0 { offset += 1 }
+            offset += 1
+        }
+        if flags & 2 != 0 { offset += 2 }
+        guard offset < bytes.count - 8 else { throw CocoaError(.fileReadCorruptFile) }
+        return try (Data(bytes[offset..<(bytes.count - 8)]) as NSData).decompressed(using: .zlib) as Data
+    }
+}
