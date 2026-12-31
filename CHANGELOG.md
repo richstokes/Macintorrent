@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.5 - 2026-12-31
+
 - If a download can't be saved, because the disk is full or the folder is read-only, the torrent shows an error and you're told why. Resume tries again
 - Slow peers that were being ignored are let back in once a torrent has finished downloading
 
