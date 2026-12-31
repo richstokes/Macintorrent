@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.1 - 2026-12-31
+
 - The add sheet remembers the last folder you saved to
 - Moving a torrent's data to the Trash leaves unrelated empty folders alone, and clears out the torrent's own empty subfolders
 - Fixed an error at the end of a download when the folder for unfinished downloads was the same as the destination
