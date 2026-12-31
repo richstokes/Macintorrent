@@ -138,6 +138,18 @@ struct SlowPeerPolicyTests {
         #expect(swarm.names.count == 4)
     }
 
+    @Test func aPeerThatIsBothSlowAndSilentIsDroppedOnce() {
+        var swarm = mixed()
+        swarm.conditions.sparePeers = 0 // measured, but nothing may be dropped yet
+        swarm.run(120)
+        swarm.choked = ["slow0", "slow1"]
+        swarm.run(200)
+        swarm.conditions.sparePeers = 200
+        swarm.run(5)
+        #expect(swarm.dropped.count == 4)
+        #expect(swarm.names.count == 4)
+    }
+
     @Test func dropsGradually() {
         var swarm = Swarm(Dictionary(uniqueKeysWithValues: (0..<50).map { ("fast\($0)", 1000.0) } + (0..<50).map { ("slow\($0)", 10.0) }))
         swarm.run(400)

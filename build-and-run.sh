@@ -64,6 +64,9 @@ build() {
 
 if [[ $TEST == 1 ]]; then
   echo "==> Testing"
+  # Keeps the tests away from the real settings, torrents and saved password.
+  TEST_RUNNER_MACINTORRENT_DATA_DIR=$(mktemp -d)
+  export TEST_RUNNER_MACINTORRENT_DATA_DIR
   build -configuration Debug test
   grep -E '(✔ Test run|Test run with)' "$LOG" || true
   exit 0

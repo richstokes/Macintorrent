@@ -172,7 +172,12 @@ private struct InfoTab: View {
             HStack(spacing: 4) {
                 TextField(title, value: value, format: .number.grouping(.never))
                     .labelsHidden().multilineTextAlignment(.trailing).frame(width: 70)
-                    .onSubmit { store.setLimits(down: max(0, downLimit) * 1000, up: max(0, upLimit) * 1000, for: torrent.id) }
+                    .onSubmit {
+                        // The same ceiling as in Settings.
+                        downLimit = min(max(0, downLimit), 2_000_000)
+                        upLimit = min(max(0, upLimit), 2_000_000)
+                        store.setLimits(down: downLimit * 1000, up: upLimit * 1000, for: torrent.id)
+                    }
                 Text("KB/s").foregroundStyle(.secondary)
             }
         }
@@ -284,9 +289,15 @@ private struct PeersTab: View {
             }
             .refreshing {
                 ignored = await store.engine.ignoredPeerCount(torrent.id)
+                var seen: [String: Int] = [:]
                 peers = await store.engine.peers(torrent.id)
                     .sorted { ($0.downloadRate + $0.uploadRate, $0.address) > ($1.downloadRate + $1.uploadRate, $1.address) }
-                    .enumerated().map { PeerRow(id: "\($1.address)#\($1.webSeed ? $0 : 0)", peer: $1) }
+                    .map { peer in
+                        // An address can appear twice, and rows need distinct ids.
+                        let count = seen[peer.address, default: 0]
+                        seen[peer.address] = count + 1
+                        return PeerRow(id: "\(peer.address)#\(count)", peer: peer)
+                    }
             }
             .alert("Add Peer", isPresented: $adding) {
                 TextField("Address and port", text: $address, prompt: Text(verbatim: "192.0.2.1:6881"))

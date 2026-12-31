@@ -259,6 +259,8 @@ NS_SWIFT_NAME(TorrentCreationOptions)
 - (void)ignorePeers:(NSArray<NSString *> *)addresses torrent:(NSString *)torrentID;
 - (void)allowIgnoredPeersForTorrent:(NSString *)torrentID;
 - (NSInteger)ignoredPeerCountForTorrent:(NSString *)torrentID;
+/// How many ignored peers libtorrent probably still includes in connectCandidates.
+- (NSInteger)ignoredCandidateCountForTorrent:(NSString *)torrentID;
 
 - (nullable BTMetainfo *)metainfoForTorrent:(NSString *)torrentID;
 - (NSArray<BTFile *> *)filesForTorrent:(NSString *)torrentID;

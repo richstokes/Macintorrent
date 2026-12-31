@@ -288,6 +288,8 @@ struct CreateTorrentSheet: View {
                 let data = try await request.run(cancel: flag) { value in
                     Task { @MainActor in if progress != nil { progress = value } }
                 }
+                // Cancel may have come after the last piece was hashed.
+                guard !flag.isCancelled else { return }
                 try data.write(to: target, options: .atomic)
                 if startSeeding { try await store.seed(created: data, source: source) }
                 dismiss()

@@ -148,6 +148,38 @@ struct FileTests {
         #expect(FileManager.default.fileExists(atPath: outside.path(percentEncoded: false)))
     }
 
+    @Test func keepsUnrelatedEmptyFolders() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appending(path: "Movies/My edits"), withIntermediateDirectories: true)
+        let failure = await DataTrasher.trash(files: ["Movies/a.bin", "Movies/sub/b.bin"], in: root.path(percentEncoded: false)) { try FileManager.default.removeItem(at: $0) }
+        #expect(failure == nil)
+        // The torrent's own subfolder goes, the user's stays.
+        #expect(names(root) == ["Movies", "Movies/My edits"])
+    }
+
+    @Test func neverLeavesTheSaveFolder() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inner = root.appending(path: "Movies")
+        for path in ["../a.bin", "..", ".", "", "/", "sub/../../x"] {
+            _ = await DataTrasher.trash(files: [path], in: inner.path(percentEncoded: false)) { try FileManager.default.removeItem(at: $0) }
+        }
+        #expect(names(root) == ["Movies", "Movies/a.bin", "Movies/sub", "Movies/sub/b.bin"])
+    }
+
+    @Test func sharedFolderWorksWithAndWithoutATrailingSlash() async throws {
+        for suffix in ["", "/"] {
+            let root = try folder()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try Data("mine".utf8).write(to: root.appending(path: "Movies/mine.txt"))
+            var path = root.path(percentEncoded: false)
+            while path.hasSuffix("/") { path.removeLast() }
+            _ = await DataTrasher.trash(files: ["Movies/a.bin", "Movies/sub/b.bin"], in: path + suffix) { try FileManager.default.removeItem(at: $0) }
+            #expect(names(root) == ["Movies", "Movies/mine.txt"])
+        }
+    }
+
     @Test func gunzip() throws {
         let raw = Data(repeating: 65, count: 5000)
         var gz = Data([0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3]) + Data("list.txt\0".utf8)

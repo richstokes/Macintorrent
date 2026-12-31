@@ -8,9 +8,9 @@ extension UTType {
 nonisolated enum DataTrasher {
     /// Moves a torrent's data to the Trash. Returns a message if something was left behind.
     ///
-    /// A torrent's folder can hold files that aren't part of it (say a torrent called
-    /// "Movies" saved next to an existing Movies folder). The whole folder only goes when
-    /// everything inside belongs to the torrent.
+    /// A torrent's folder can hold things that aren't part of it (say a torrent called
+    /// "Movies" saved next to an existing Movies folder). A folder only goes as a whole when
+    /// everything inside belongs to the torrent, empty folders included.
     @concurrent
     static func trash(
         files: [String], in savePath: String,
@@ -18,40 +18,53 @@ nonisolated enum DataTrasher {
     ) async -> String? {
         let fm = FileManager.default
         let root = URL(filePath: savePath, directoryHint: .isDirectory).standardizedFileURL
-        let rootPath = root.path(percentEncoded: false)
-        let owned = files.map { root.appending(path: $0).standardizedFileURL }
-            .filter { $0.path(percentEncoded: false).hasPrefix(rootPath) }
         var failures: [String] = []
 
-        func trash(_ url: URL) {
-            guard fm.fileExists(atPath: url.path(percentEncoded: false)) else { return }
-            do { try remove(url) } catch { failures.append(error.localizedDescription) }
+        // Everything is relative to the save folder, without leading or trailing slashes.
+        var owned: Set<String> = []
+        var children: [String: Set<String>] = [:]
+        for file in files {
+            let parts = file.split(separator: "/").map(String.init)
+            guard !parts.isEmpty, !parts.contains(".."), !parts.contains(".") else { continue }
+            var parent = ""
+            for part in parts {
+                let path = parent.isEmpty ? part : parent + "/" + part
+                children[parent, default: []].insert(path)
+                parent = path
+            }
+            owned.insert(parent)
         }
 
-        let ownedPaths = Set(owned.map { $0.path(percentEncoded: false) })
-        let tops = Set(files.compactMap { $0.split(separator: "/").first.map(String.init) })
-        for top in tops {
-            let url = root.appending(path: top).standardizedFileURL
-            let topPath = url.path(percentEncoded: false)
-            if ownedPaths.contains(topPath) || containsOnly(ownedPaths, url) {
-                trash(url)
+        func diskPath(_ path: String) -> String { root.appending(path: path).path(percentEncoded: false) }
+
+        func isAllOurs(_ folder: String) -> Bool {
+            guard let walker = fm.enumerator(atPath: diskPath(folder)) else { return false }
+            for case let relative as String in walker {
+                let path = folder + "/" + relative
+                let isFolder = walker.fileAttributes?[.type] as? FileAttributeType == .typeDirectory
+                if isFolder ? children[path] != nil : owned.contains(path) || (relative as NSString).lastPathComponent == ".DS_Store" { continue }
+                return false
+            }
+            return true
+        }
+
+        func visit(_ path: String) {
+            guard let type = try? fm.attributesOfItem(atPath: diskPath(path))[.type] as? FileAttributeType else { return }
+            let isWhole = type == .typeDirectory ? children[path] != nil && isAllOurs(path) : owned.contains(path)
+            if isWhole {
+                do { try remove(root.appending(path: path)) } catch { failures.append(error.localizedDescription) }
             } else {
-                for file in owned where file.path(percentEncoded: false).hasPrefix(topPath + "/") { trash(file) }
+                children[path, default: []].sorted().forEach(visit)
             }
         }
+
+        children["", default: []].sorted().forEach(visit)
         return failures.first
     }
 
-    private static func containsOnly(_ owned: Set<String>, _ folder: URL) -> Bool {
-        let base = folder.path(percentEncoded: false)
-        guard let walker = FileManager.default.enumerator(atPath: base) else { return false }
-        for case let relative as String in walker {
-            guard walker.fileAttributes?[.type] as? FileAttributeType != .typeDirectory else { continue }
-            if (relative as NSString).lastPathComponent == ".DS_Store" { continue }
-            let joined = (base as NSString).appendingPathComponent(relative)
-            if !owned.contains(joined) { return false }
-        }
-        return true
+    /// Whether two paths name the same folder, however they are written.
+    static func isSameFolder(_ a: String, _ b: String) -> Bool {
+        (a as NSString).standardizingPath == (b as NSString).standardizingPath
     }
 }
 

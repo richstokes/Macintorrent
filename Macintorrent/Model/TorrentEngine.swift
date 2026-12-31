@@ -59,7 +59,8 @@ actor TorrentEngine {
         }
         engine?.applySettings(preferences.engineSettings(alternate: alternate, port: port, proxyPassword: proxyPassword))
         // libtorrent only checks the encryption policy when a connection is made.
-        if preferences.encryption == .require && old.encryption != .require { engine?.reconnectPeers() }
+        let allowed = preferences.encryptionLevel.rawValue, wasAllowed = old.encryptionLevel.rawValue
+        if preferences.encryption == .require && (old.encryption != .require || wasAllowed & ~allowed != 0) { engine?.reconnectPeers() }
         if old.maxConnectionsPerTorrent != preferences.maxConnectionsPerTorrent
             || old.maxUploadSlotsPerTorrent != preferences.maxUploadSlotsPerTorrent
             || old.enablePEX != preferences.enablePEX {
@@ -109,7 +110,7 @@ actor TorrentEngine {
             let conditions = SlowPeerPolicy.Conditions(
                 connections: connections,
                 connectionLimit: globallyFull ? connections : status.connectionLimit,
-                sparePeers: status.connectCandidates - ignored,
+                sparePeers: status.connectCandidates - engine.ignoredCandidateCount(forTorrent: id),
                 isRateLimited: Self.isNear(status.downloadRate, status.downloadLimit) || Self.isNear(totalRate, globalLimit),
                 secondsLeft: status.downloadRate > 0 ? Double(status.wantedSize - status.wantedDone) / Double(status.downloadRate) : nil
             )
@@ -133,6 +134,7 @@ actor TorrentEngine {
 
     func ignorePeers(_ addresses: [String], _ id: String) { engine?.ignorePeers(addresses, torrent: id) }
     func allowIgnoredPeers(_ id: String) { engine?.allowIgnoredPeers(forTorrent: id) }
+    func ignoredCandidateCount(_ id: String) -> Int { engine?.ignoredCandidateCount(forTorrent: id) ?? 0 }
     func ignoredPeerCount(_ id: String) -> Int { engine?.ignoredPeerCount(forTorrent: id) ?? 0 }
 
     // MARK: Adding

@@ -23,6 +23,9 @@ final class SettingsStore {
     var preferences: Preferences {
         didSet {
             guard preferences != oldValue else { return }
+            if preferences.proxyAuthenticates && !oldValue.proxyAuthenticates && proxyPassword.isEmpty {
+                proxyPassword = Keychain.get(account: "proxy")
+            }
             changed()
         }
     }
@@ -60,12 +63,20 @@ final class SettingsStore {
         try? preferences.encoded().write(to: AppEnvironment.preferencesFile, options: .atomic)
     }
 
-    func resetToDefaults() { preferences = Preferences() }
+    func resetToDefaults() {
+        preferences = Preferences()
+        proxyPassword = ""
+        // It may never have been read, in which case the line above changed nothing.
+        Keychain.set("", account: "proxy")
+    }
 }
 
 nonisolated enum Keychain {
+    /// Throwaway profiles don't get to see or change the real password.
+    private static let service = AppEnvironment.override == nil ? "com.richstokes.macintorrent" : "com.richstokes.macintorrent.dev"
+
     private static func query(_ account: String) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "com.richstokes.macintorrent", kSecAttrAccount: account]
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
     }
 
     static func get(account: String) -> String {

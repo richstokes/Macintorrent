@@ -107,13 +107,28 @@ class IgnoredPeers {
 public:
     void add(lt::tcp::endpoint const &ep) {
         std::lock_guard lock(_mutex);
-        _peers.insert_or_assign(ep.address(), ep.port());
+        _peers.insert_or_assign(ep.address(), Entry{ep.port()});
         _empty = false;
     }
     std::map<lt::address, std::uint16_t> clear() {
         std::lock_guard lock(_mutex);
         _empty = true;
-        return std::exchange(_peers, {});
+        std::map<lt::address, std::uint16_t> ports;
+        for (auto const &[address, entry] : std::exchange(_peers, {})) ports.emplace(address, entry.port);
+        return ports;
+    }
+    void dropped(lt::address const &address, bool outgoing) {
+        std::lock_guard lock(_mutex);
+        if (auto it = _peers.find(address); it != _peers.end()) {
+            it->second.drops++;
+            it->second.outgoing = outgoing;
+        }
+    }
+    /// libtorrent stops dialling a peer after max_failcount failures (3 by default), and never
+    /// dials one that only ever connected to us.
+    size_t candidates() const {
+        std::lock_guard lock(_mutex);
+        return std::count_if(_peers.begin(), _peers.end(), [](auto const &p) { return p.second.outgoing && p.second.drops < 3; });
     }
     bool contains(lt::address const &address) const {
         if (_empty) return false; // the usual case, checked for every peer every second
@@ -126,8 +141,13 @@ public:
     }
 
 private:
+    struct Entry {
+        std::uint16_t port;
+        int drops = 0;
+        bool outgoing = true;
+    };
     mutable std::mutex _mutex;
-    std::map<lt::address, std::uint16_t> _peers;
+    std::map<lt::address, Entry> _peers;
     std::atomic<bool> _empty{true};
 };
 
@@ -142,6 +162,7 @@ struct IgnorePeerPlugin final : lt::peer_plugin {
 private:
     void check() {
         if (_connection.is_disconnecting() || !_ignored->contains(_connection.remote().address())) return;
+        _ignored->dropped(_connection.remote().address(), _connection.is_outgoing());
         // Counting it as a failure makes libtorrent back off and then stop trying this peer.
         _connection.disconnect(lt::errors::peer_banned, lt::operation_t::bittorrent, lt::peer_connection_interface::failure);
     }
@@ -956,6 +977,10 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
 }
 
 - (NSString *)beginMagnetPreview:(NSString *)magnet error:(NSError **)error {
+    if (!_session) {
+        if (error) *error = makeError(@"The engine is not running.");
+        return nil;
+    }
     try {
         auto atp = lt::parse_magnet_uri(cpp(magnet));
         using namespace lt::torrent_flags;
@@ -1086,8 +1111,10 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
 
 - (void)setDownloadLimit:(NSInteger)down uploadLimit:(NSInteger)up torrent:(NSString *)torrentID {
     [self with:torrentID do:^(lt::torrent_handle &h) {
-        h.set_download_limit(down > 0 ? (int)down : -1);
-        h.set_upload_limit(up > 0 ? (int)up : -1);
+        // The largest int means "no limit" to libtorrent, so stay below it.
+        constexpr NSInteger most = 2'000'000'000;
+        h.set_download_limit(down > 0 ? (int)std::min(down, most) : -1);
+        h.set_upload_limit(up > 0 ? (int)std::min(up, most) : -1);
     }];
 }
 
@@ -1105,6 +1132,9 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
 
 - (void)moveStorage:(NSString *)torrentID toPath:(NSString *)destination {
     [self with:torrentID do:^(lt::torrent_handle &h) {
+        // libtorrent would find the torrent's own files there and call it a conflict.
+        auto const st = h.status(lt::torrent_handle::query_save_path);
+        if (!st.moving_storage && [str(st.save_path).stringByStandardizingPath isEqualToString:destination.stringByStandardizingPath]) return;
         // Never overwrite something that already exists at the destination.
         h.move_storage(path(destination), lt::move_flags_t::fail_if_exist);
     }];
@@ -1164,6 +1194,11 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
         // Failures only get forgiven for peers that come from a tracker.
         for (auto const &[address, port] : peers) h.connect_peer({address, port}, lt::peer_info::tracker);
     }];
+}
+
+- (NSInteger)ignoredCandidateCountForTorrent:(NSString *)torrentID {
+    auto it = _ignored.find(cpp(torrentID));
+    return it == _ignored.end() ? 0 : (NSInteger)it->second->candidates();
 }
 
 - (NSInteger)ignoredPeerCountForTorrent:(NSString *)torrentID {

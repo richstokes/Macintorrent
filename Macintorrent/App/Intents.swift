@@ -19,6 +19,7 @@ struct PauseAllIntent: AppIntent {
     static let title: LocalizedStringResource = "Pause All Torrents"
     static let openAppWhenRun = true
     @MainActor func perform() async throws -> some IntentResult {
+        await AppDelegate.shared?.store.waitUntilLoaded()
         AppDelegate.shared?.store.pauseAll()
         return .result()
     }
@@ -28,6 +29,7 @@ struct ResumeAllIntent: AppIntent {
     static let title: LocalizedStringResource = "Resume All Torrents"
     static let openAppWhenRun = true
     @MainActor func perform() async throws -> some IntentResult {
+        await AppDelegate.shared?.store.waitUntilLoaded()
         AppDelegate.shared?.store.resumeAll()
         return .result()
     }

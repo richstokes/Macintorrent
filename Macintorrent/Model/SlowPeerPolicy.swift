@@ -127,6 +127,7 @@ nonisolated struct SlowPeerPolicy: Sendable {
 
         let measured = tracks.compactMap { address, track in track.average.map { (address: address, rate: $0) } }
         let idle = tracks.filter { $0.value.idle >= Self.idleLimit }.map(\.key).sorted()
+        let isIdle = Set(idle)
         measuredPeers = measured.count
         idlePeers = idle.count
         // Nothing measured, or nothing coming in at all, says more about us than about them.
@@ -135,7 +136,7 @@ nonisolated struct SlowPeerPolicy: Sendable {
         averageRate = average
         guard average > 0, conditions.allowsDropping, now - lastRound >= Self.roundInterval else { return [] }
         let cutoff = min(threshold, average * Self.shareOfAverage)
-        let slow = measured.filter { $0.rate < cutoff }.sorted { ($0.rate, $0.address) < ($1.rate, $1.address) }.map(\.address)
+        let slow = measured.filter { $0.rate < cutoff && !isIdle.contains($0.address) }.sorted { ($0.rate, $0.address) < ($1.rate, $1.address) }.map(\.address)
         let candidates = idle + slow
         guard !candidates.isEmpty else { return [] }
         lastRound = now

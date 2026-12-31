@@ -157,6 +157,8 @@ struct EngineTests {
         await peer.engine.ignorePeers([address], id)
         #expect(await peer.engine.ignoredPeerCount(id) == 1)
         #expect(await wait(5, seed, peer) { await peer.engine.peers(id).isEmpty })
+        // One failure so far, so libtorrent still means to try it again.
+        #expect(await peer.engine.ignoredCandidateCount(id) == 1)
         _ = await peer.engine.addPeer("127.0.0.1", port: seed.port, id)
         #expect(await !wait(4, seed, peer) { await peer.engine.peers(id).contains(where: \.hasRequests) })
 
@@ -173,6 +175,38 @@ struct EngineTests {
         #expect(await wait(25, again, peer) { peer.events.contains { $0.kind == .finished } })
         await again.engine.shutdown()
         await peer.engine.shutdown()
+    }
+
+    @Test func engineRefusesWorkAfterShutdown() throws {
+        let node = try Node()
+        defer { try? FileManager.default.removeItem(at: node.root) }
+        var preferences = Preferences()
+        preferences.enableDHT = false
+        preferences.enableLSD = false
+        preferences.portMapping = false
+        preferences.networkInterface = "127.0.0.1"
+        let engine = BTEngine(dataDirectory: node.root, settings: preferences.engineSettings(alternate: false, port: node.port, proxyPassword: ""))
+        engine.shutdown()
+        #expect(throws: (any Error).self) { try engine.beginMagnetPreview("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567") }
+    }
+
+    @Test func hugeSpeedLimitsStayLimits() async throws {
+        let (node, id, _) = try await seeded(.v1, .prefer)
+        defer { try? FileManager.default.removeItem(at: node.root) }
+        await node.engine.setLimits(down: 3_000_000_000, up: 5_000_000_000, id)
+        #expect(await wait(5, node) { (node.statuses[id]?.downloadLimit ?? 0) == 2_000_000_000 && (node.statuses[id]?.uploadLimit ?? 0) == 2_000_000_000 })
+        await node.engine.shutdown()
+    }
+
+    @Test func movingToTheSameFolderIsNotAnError() async throws {
+        let (node, id, _) = try await seeded(.v1, .prefer)
+        defer { try? FileManager.default.removeItem(at: node.root) }
+        var path = node.files.path(percentEncoded: false)
+        await node.engine.move(id, to: path)
+        while path.hasSuffix("/") { path.removeLast() }
+        await node.engine.move(id, to: path)
+        #expect(await !wait(3, node) { node.events.contains { $0.kind == .error } })
+        await node.engine.shutdown()
     }
 
     @Test func encryptionIsActuallyRequired() async throws {

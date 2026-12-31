@@ -63,6 +63,8 @@ final class TorrentStore {
     @ObservationIgnored private var appliedAlternate = false
     @ObservationIgnored private var loadedBlocklist: String?
     @ObservationIgnored private var watchBusy = false
+    @ObservationIgnored private var restoredCount = 0
+    @ObservationIgnored private(set) var isLoaded = false
     /// A poll that was already in flight must not bring a removed torrent back.
     @ObservationIgnored private var removed: Set<Torrent.ID> = []
     /// Chosen once so that toggling other settings does not move a random port.
@@ -97,7 +99,7 @@ final class TorrentStore {
             let blocklist = prefs.useBlocklist ? await Blocklist.cached() : nil
             blocklistCount = blocklist?.ruleCount ?? 0
             log.notice("Starting with \(self.blocklistCount) saved blocklist rules")
-            await engine.start(
+            restoredCount = await engine.start(
                 directory: AppEnvironment.dataDirectory, preferences: prefs, alternate: appliedAlternate,
                 port: port, proxyPassword: settings.proxyPassword, blocklist: blocklist
             )
@@ -109,9 +111,16 @@ final class TorrentStore {
             open(waiting)
             while !Task.isCancelled {
                 await tick()
+                if torrents.count >= restoredCount { isLoaded = true }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    /// Returns once the saved torrents are in the list. Shortcuts can run while the app is still
+    /// opening. Gives up after a while in case one never turns up.
+    func waitUntilLoaded() async {
+        for _ in 0..<200 where !isLoaded { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     func shutdown() async {
@@ -193,6 +202,8 @@ final class TorrentStore {
             log.error("\(event.message, privacy: .public)")
             if prefs.notifyOnError { system.notify(title: torrent?.name ?? "Macintorrent", body: event.message) }
         case .listenFailed:
+            // Only shown when nothing is listening at all, see publish. One address failing is common.
+            log.error("Listening failed: \(event.message, privacy: .public)")
             network.listenError = event.message
         case .portMapped:
             network.mappedPort = Int(event.message)
@@ -222,6 +233,7 @@ final class TorrentStore {
         for t in torrents where t.phase == .seeding && !t.meta.seedLimitHandled {
             let ratioLimit = t.meta.ratioLimit ?? (prefs.limitRatio ? prefs.ratioLimit : 0)
             let ratioReached = ratioLimit > 0 && t.ratio >= ratioLimit
+            // A torrent's own setting replaces the global ones, the time limit included.
             let timeReached = prefs.limitSeedTime && t.meta.ratioLimit == nil
                 && t.status.seedingDuration >= Double(prefs.seedTimeLimitMinutes) * 60
             guard ratioReached || timeReached else { continue }
@@ -388,7 +400,8 @@ final class TorrentStore {
         if pendingAdds.contains(where: { $0.id == request.id }) { rememberFolder(of: request) }
         pendingAdds.removeAll { $0.id == request.id }
         let final = request.destination.path(percentEncoded: false)
-        let useIncomplete = prefs.useIncompleteFolder && !prefs.incompleteFolder.isEmpty && prefs.incompleteFolder != final
+        let useIncomplete = prefs.useIncompleteFolder && !prefs.incompleteFolder.isEmpty
+            && !DataTrasher.isSameFolder(prefs.incompleteFolder, final)
         let path = useIncomplete ? prefs.incompleteFolder : final
         let options = AddOptions(
             savePath: path, filePriorities: request.filePriorities,
@@ -481,6 +494,7 @@ final class TorrentStore {
         }
         libraryDirty = true
         publish()
+        leaveMissingLabel()
         Task {
             for t in doomed {
                 let files = trashData ? await engine.files(t.id).map(\.path) : []
@@ -596,6 +610,11 @@ final class TorrentStore {
 
     func setLabel(_ label: String, for ids: Set<Torrent.ID>) {
         updateMeta(ids) { $0.label = label.trimmingCharacters(in: .whitespaces) }
+        leaveMissingLabel()
+    }
+
+    /// The sidebar only lists labels in use, so don't stay on one that is gone.
+    private func leaveMissingLabel() {
         if case .label(let name) = filter, !labels.contains(name) { filter = .all }
     }
 
