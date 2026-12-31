@@ -57,7 +57,11 @@ nonisolated struct Preferences: Codable, Equatable, Sendable {
     var preventSleep = true
 
     // Downloads
-    var downloadFolder = URL.downloadsDirectory.path(percentEncoded: false)
+    var downloadFolder = URL.downloadsDirectory.path(percentEncoded: false) {
+        didSet { if downloadFolder != oldValue { lastFolder = "" } }
+    }
+    /// The folder last used in the add sheet. Empty when that's `downloadFolder`.
+    var lastFolder = ""
     var useIncompleteFolder = false
     var incompleteFolder = URL.downloadsDirectory.appending(path: "Incomplete").path(percentEncoded: false)
     var useWatchFolder = false
@@ -142,6 +146,17 @@ nonisolated struct Preferences: Codable, Equatable, Sendable {
 }
 
 nonisolated extension Preferences {
+    /// Where the add sheet starts. Skips a remembered folder that's gone, such as on an ejected disk.
+    var suggestedFolder: String {
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: lastFolder, isDirectory: &isDirectory)
+        return exists && isDirectory.boolValue ? lastFolder : downloadFolder
+    }
+
+    mutating func rememberFolder(_ path: String) {
+        lastFolder = path == downloadFolder ? "" : path
+    }
+
     /// True when the alternate limits should apply right now.
     func alternateActive(at date: Date = .now, calendar: Calendar = .current) -> Bool {
         if alternateEnabled { return true }

@@ -42,6 +42,30 @@ struct PreferencesTests {
         #expect(try Preferences.decode(Preferences().encoded()) == Preferences())
     }
 
+    @Test func remembersTheLastFolder() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.path(percentEncoded: false)
+
+        var p = Preferences()
+        #expect(p.suggestedFolder == p.downloadFolder)
+        p.rememberFolder(path)
+        p = try Preferences.decode(p.encoded())
+        #expect(p.suggestedFolder == path)
+        #expect(p.downloadFolder == Preferences().downloadFolder)
+
+        // Gone, for example on an ejected disk.
+        try FileManager.default.removeItem(at: folder)
+        #expect(p.suggestedFolder == p.downloadFolder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #expect(p.suggestedFolder == path)
+
+        // A new choice in Settings wins.
+        p.downloadFolder = "/tmp/"
+        #expect(p.suggestedFolder == "/tmp/")
+    }
+
     @Test func oldDefaultsMoveToTheNewOnes() throws {
         let old = #"{"maxConnections":500,"maxConnectionsPerTorrent":100,"maxUploadSlots":50,"hashThreads":2,"diskQueueMB":16,"openFiles":300}"#
         var expected = Preferences()

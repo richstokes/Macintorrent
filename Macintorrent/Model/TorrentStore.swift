@@ -363,6 +363,7 @@ final class TorrentStore {
 
     private func present(_ request: AddRequest) {
         if prefs.showAddSheet {
+            request.destination = URL(filePath: prefs.suggestedFolder, directoryHint: .isDirectory)
             pendingAdds.append(request)
             MainWindow.show()
         } else {
@@ -375,7 +376,16 @@ final class TorrentStore {
         if let id = request.previewID { Task { await engine.cancelPreview(id) } }
     }
 
+    /// Starts the next add sheet in this one's folder, including sheets already waiting their turn.
+    private func rememberFolder(of request: AddRequest) {
+        let previous = URL(filePath: prefs.suggestedFolder, directoryHint: .isDirectory)
+        settings.preferences.rememberFolder(request.destination.path(percentEncoded: false))
+        for other in pendingAdds where other.destination == previous { other.destination = request.destination }
+    }
+
     func commit(_ request: AddRequest) async {
+        // Watched files and adds without the sheet always use the folder from Settings.
+        if pendingAdds.contains(where: { $0.id == request.id }) { rememberFolder(of: request) }
         pendingAdds.removeAll { $0.id == request.id }
         let final = request.destination.path(percentEncoded: false)
         let useIncomplete = prefs.useIncompleteFolder && !prefs.incompleteFolder.isEmpty && prefs.incompleteFolder != final
