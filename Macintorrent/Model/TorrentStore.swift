@@ -64,6 +64,12 @@ final class TorrentStore {
     @ObservationIgnored private var appliedAlternate = false
     @ObservationIgnored private var loadedBlocklist: String?
     @ObservationIgnored private var watchBusy = false
+    /// Watched files that couldn't be added, and when to try them again.
+    @ObservationIgnored private var watchRetries: [URL: Date] = [:]
+    /// Moves under way. True for one the user asked for, false for the one after completion.
+    @ObservationIgnored private var moves: [Torrent.ID: Bool] = [:]
+    @ObservationIgnored private var removals: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var blocklistSave: Task<Void, Never>?
     @ObservationIgnored private var restoredCount = 0
     @ObservationIgnored private var networkTask: Task<Void, Never>?
     @ObservationIgnored private(set) var isLoaded = false
@@ -72,6 +78,8 @@ final class TorrentStore {
     /// Chosen once so that toggling other settings does not move a random port.
     @ObservationIgnored private let randomPort = Int.random(in: 49152...65000)
     @ObservationIgnored private let system = SystemIntegration()
+    /// Tests replace this so that they stay out of the real Trash.
+    @ObservationIgnored var trashItem: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     @ObservationIgnored private let log = Logger(subsystem: "com.richstokes.macintorrent", category: "store")
 
     private struct Library: Codable {
@@ -130,6 +138,8 @@ final class TorrentStore {
         pollTask?.cancel()
         networkTask?.cancel()
         saveLibrary()
+        // Removed torrents would come back otherwise, with their data half cleared.
+        for task in removals.values { await task.value }
         await engine.shutdown()
     }
 
@@ -137,12 +147,16 @@ final class TorrentStore {
     /// in place. Looking again a little later makes sure a VPN that just connected gets used.
     private func followNetworkChanges() async {
         var refresh: Task<Void, Never>?
+        var isFirst = true
         for await path in NWPathMonitor() {
             log.info("Network changed: \(path.availableInterfaces.map(\.name).joined(separator: ", "), privacy: .public)")
             refresh?.cancel()
+            // The first one only describes the network as it is.
+            let mapPorts = !isFirst
+            isFirst = false
             refresh = Task {
                 try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled { await engine.refreshNetwork() }
+                if !Task.isCancelled { await engine.refreshNetwork(mapPorts: mapPorts) }
             }
         }
         refresh?.cancel()
@@ -177,6 +191,7 @@ final class TorrentStore {
         state.sessionDownloaded = snapshot.sessionDownloaded
         state.sessionUploaded = snapshot.sessionUploaded
         state.listenPort = snapshot.listenPort
+        state.mappedPort = snapshot.mappedPort > 0 ? snapshot.mappedPort : nil
         state.hasIncoming = snapshot.hasIncoming
         if snapshot.listenPort > 0 { state.listenError = nil }
         if state != network { network = state }
@@ -216,7 +231,12 @@ final class TorrentStore {
             guard let id = event.torrentID else { return }
             finished(id, name: torrent?.name)
         case .storageMoved:
-            break
+            guard let id = event.torrentID else { return }
+            moves[id] = nil
+            forgetDestination(id)
+        case .storageMoveFailed:
+            guard let id = event.torrentID else { return }
+            moveFailed(id, name: torrent?.name, reason: event.message)
         case .error:
             log.error("\(event.message, privacy: .public)")
             if prefs.notifyOnError { system.notify(title: torrent?.name ?? "Macintorrent", body: event.message) }
@@ -224,8 +244,6 @@ final class TorrentStore {
             // Only shown when nothing is listening at all, see publish. One address failing is common.
             log.error("Listening failed: \(event.message, privacy: .public)")
             network.listenError = event.message
-        case .portMapped:
-            network.mappedPort = Int(event.message)
         case .portMapFailed:
             log.info("Port mapping failed: \(event.message, privacy: .public)")
         case .externalAddress:
@@ -237,15 +255,42 @@ final class TorrentStore {
 
     private func finished(_ id: Torrent.ID, name: String?) {
         var meta = meta(id)
-        // The engine also reports this after restarts and rechecks.
+        // The engine also reports this after restarts and rechecks, which is when a move that
+        // failed before gets another chance.
+        if let final = meta.finalPath, moves[id] == nil { move(id, to: final, byUser: false) }
         guard !meta.completionHandled else { return }
         meta.completionHandled = true
-        if let final = meta.finalPath {
-            meta.finalPath = nil
-            Task { await engine.move(id, to: final) }
-        }
         setMeta(meta, for: id)
         if prefs.notifyOnCompletion { system.notify(title: "Download complete", body: name ?? "") }
+    }
+
+    /// The destination is only forgotten once the data has arrived somewhere.
+    private func move(_ id: Torrent.ID, to path: String, byUser: Bool) {
+        moves[id] = byUser
+        Task {
+            guard await !engine.move(id, to: path) else { return }
+            moves[id] = nil
+            forgetDestination(id)
+        }
+    }
+
+    private func forgetDestination(_ id: Torrent.ID) {
+        guard library.torrents[id]?.finalPath != nil else { return }
+        updateMeta([id]) { $0.finalPath = nil }
+    }
+
+    private func moveFailed(_ id: Torrent.ID, name: String?, reason: String) {
+        let byUser = moves.removeValue(forKey: id) ?? false
+        log.error("Moving failed: \(reason, privacy: .public)")
+        let name = name ?? "the torrent"
+        alert = UserAlert(
+            title: "Couldn’t move “\(name)”",
+            message: "\(reason). The data is still in its old place."
+                + (byUser ? "" : " Macintorrent tries again the next time it opens, or you can choose another folder with Move Data.")
+        )
+        if prefs.notifyOnError { system.notify(title: name, body: "Could not move the data: \(reason)") }
+        // It may have finished while the user's own move was in the way.
+        if byUser, meta(id).completionHandled, let final = meta(id).finalPath { move(id, to: final, byUser: false) }
     }
 
     private func enforceSeedLimits() {
@@ -292,9 +337,14 @@ final class TorrentStore {
         }
         blocklistStatus = "Updating…"
         do {
-            let list = try await Blocklist.refresh(source)
+            let (list, data) = try await Blocklist.refresh(source)
             // The setting may have changed while this was downloading.
             guard loadedBlocklist == source else { return }
+            // One after the other, so the newest list is the one that stays.
+            blocklistSave = Task { [previous = blocklistSave] in
+                await previous?.value
+                await Blocklist.save(data)
+            }
             await engine.setBlocklist(list)
             blocklistCount = list.ruleCount
             log.notice("Blocklist updated, \(list.ruleCount) rules")
@@ -415,6 +465,18 @@ final class TorrentStore {
     }
 
     func commit(_ request: AddRequest) async {
+        do {
+            try await add(request)
+        } catch {
+            showAddFailure(request, error)
+        }
+    }
+
+    private func showAddFailure(_ request: AddRequest, _ error: any Error) {
+        alert = UserAlert(title: "Couldn’t add “\(request.name)”", message: error.localizedDescription)
+    }
+
+    private func add(_ request: AddRequest) async throws {
         // Watched files and adds without the sheet always use the folder from Settings.
         if pendingAdds.contains(where: { $0.id == request.id }) { rememberFolder(of: request) }
         pendingAdds.removeAll { $0.id == request.id }
@@ -448,7 +510,7 @@ final class TorrentStore {
             }
         } catch {
             if let preview = request.previewID { await engine.cancelPreview(preview) }
-            alert = UserAlert(title: "Couldn’t add “\(request.name)”", message: error.localizedDescription)
+            throw error
         }
     }
 
@@ -465,11 +527,24 @@ final class TorrentStore {
         guard prefs.useWatchFolder, !prefs.watchFolder.isEmpty, !watchBusy else { return }
         watchBusy = true
         defer { watchBusy = false }
+        // A file that can't be marked as handled would be added over and over.
+        guard FileManager.default.isWritableFile(atPath: prefs.watchFolder) else { return }
         for (url, data) in await WatchFolder.scan(prefs.watchFolder) {
-            guard let info = try? Metainfo(data: data) else { continue }
-            // Mark it handled first. Otherwise a failure would repeat on every scan.
-            guard WatchFolder.markHandled(url, trash: prefs.trashTorrentFileAfterAdding) else { continue }
-            await commit(AddRequest(source: .file(data, url: nil), metainfo: info, preferences: prefs))
+            guard watchRetries[url].map({ $0 <= .now }) ?? true, let info = try? Metainfo(data: data) else { continue }
+            let request = AddRequest(source: .file(data, url: nil), metainfo: info, preferences: prefs)
+            do {
+                try await add(request)
+            } catch {
+                let isDuplicate = (error as NSError).domain == BTErrorDomain && (error as NSError).code == BTErrorDuplicate
+                if watchRetries[url] == nil { showAddFailure(request, error) }
+                // The download folder may be on a disk that comes back, so leave the file for later.
+                if !isDuplicate {
+                    watchRetries[url] = .now + 10
+                    continue
+                }
+            }
+            // If even this fails, don't come back to it before the next launch.
+            watchRetries[url] = WatchFolder.markHandled(url, trash: prefs.trashTorrentFileAfterAdding) ? nil : .distantFuture
         }
     }
 
@@ -510,18 +585,22 @@ final class TorrentStore {
             statuses[t.id] = nil
             library.torrents[t.id] = nil
             torrentHistory[t.id] = nil
+            moves[t.id] = nil
         }
         libraryDirty = true
         publish()
         leaveMissingLabel()
-        Task {
+        // Quitting waits for this, see shutdown.
+        let key = UUID()
+        removals[key] = Task {
+            defer { removals[key] = nil }
+            let owned = await engine.remove(doomed.map(\.id))
+            guard trashData, !doomed.isEmpty else { return }
+            // Let the engine close its files first.
+            try? await Task.sleep(for: .milliseconds(500))
             for t in doomed {
-                let files = trashData ? await engine.files(t.id).map(\.path) : []
-                await engine.remove(t.id)
-                guard !files.isEmpty else { continue }
-                // Let the engine close its files first.
-                try? await Task.sleep(for: .milliseconds(500))
-                if let failure = await DataTrasher.trash(files: files, in: t.status.savePath) {
+                guard let files = owned[t.id], !files.isEmpty else { continue }
+                if let failure = await DataTrasher.trash(files: files, in: t.status.savePath, using: trashItem) {
                     alert = UserAlert(title: "Couldn’t move everything to the Trash", message: failure)
                 }
             }
@@ -530,8 +609,7 @@ final class TorrentStore {
 
     func moveData(_ ids: Set<Torrent.ID>, to folder: URL) {
         let path = folder.path(percentEncoded: false)
-        updateMeta(ids) { $0.finalPath = nil }
-        run { engine in for id in ids { await engine.move(id, to: path) } }
+        for id in ids { move(id, to: path, byUser: true) }
     }
 
     func chooseMoveDestination(_ ids: Set<Torrent.ID>) {

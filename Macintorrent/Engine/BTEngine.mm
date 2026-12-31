@@ -49,12 +49,18 @@ std::string cpp(NSString *s) { return s.UTF8String ?: ""; }
 
 std::string path(NSString *s) { return s.length ? s.fileSystemRepresentation : ""; }
 
-NSError *makeError(NSString *message) {
-    return [NSError errorWithDomain:BTErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey : message}];
+NSError *makeError(NSString *message, NSInteger code = 1) {
+    return [NSError errorWithDomain:BTErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey : message}];
 }
 
 void setError(NSError **error, std::exception const &e) {
     if (error) *error = makeError(str(e.what()));
+}
+
+void setAddError(NSError **error, lt::system_error const &e) {
+    if (!error) return;
+    bool const duplicate = e.code() == lt::errors::duplicate_torrent;
+    *error = duplicate ? makeError(@"This torrent is already in your list.", BTErrorDuplicate) : makeError(str(e.code().message()));
 }
 
 NSDate *date(std::time_t t) { return t > 0 ? [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)t] : nil; }
@@ -449,6 +455,7 @@ std::optional<lt::tcp::endpoint> parseEndpoint(std::string const &text) {
 @property (nonatomic, readwrite) int64_t sessionUploaded;
 @property (nonatomic, readwrite) BOOL hasIncoming;
 @property (nonatomic, readwrite) NSInteger listenPort;
+@property (nonatomic, readwrite) NSInteger mappedPort;
 @end
 @implementation BTSnapshot
 @end
@@ -606,6 +613,9 @@ static bool addLine(lt::ip_filter &filter, std::string_view line) {
     NSInteger _dhtNodes, _peerCount;
     int64_t _downloaded, _uploaded;
     BOOL _hasIncoming;
+    // External ports by mapping. A router can answer over both UPnP and NAT-PMP.
+    std::map<std::string, int> _mappings;
+    std::string _listenInterfaces;
 }
 
 + (NSString *)libraryVersion {
@@ -658,6 +668,7 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
     pack.set_int(lt::settings_pack::alert_mask,
                  lt::alert_category::error | lt::alert_category::status | lt::alert_category::storage | lt::alert_category::port_mapping);
     fill(pack, settings);
+    _listenInterfaces = pack.get_str(lt::settings_pack::listen_interfaces);
     _session = std::make_unique<lt::session>(std::move(params));
     return self;
 }
@@ -808,6 +819,7 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
         _session->post_torrent_updates();
         _session->post_session_stats();
         snapshot.listenPort = _session->listen_port();
+        snapshot.mappedPort = _mappings.empty() ? 0 : _mappings.begin()->second;
     }
     snapshot.changed = changed.allValues;
     snapshot.events = events;
@@ -817,6 +829,10 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
     snapshot.sessionUploaded = _uploaded;
     snapshot.hasIncoming = _hasIncoming;
     return snapshot;
+}
+
+static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_t mapping, lt::address const &local) {
+    return std::to_string(static_cast<int>(transport)) + "/" + std::to_string(static_cast<int>(mapping)) + "/" + local.to_string();
 }
 
 - (void)drainAlerts:(NSMutableArray<BTEvent *> *)events changed:(NSMutableDictionary<NSString *, BTTorrentStatus *> *)changed {
@@ -872,14 +888,15 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
                 emit(BTEventKindStorageMoved, key, sm->storage_path());
             }
         } else if (auto *mf = lt::alert_cast<lt::storage_moved_failed_alert>(a)) {
-            emit(BTEventKindError, [self idFor:mf->handle], "Could not move the data: " + mf->error.message());
+            emit(BTEventKindStorageMoveFailed, [self idFor:mf->handle], mf->error.message());
         } else if (auto *te = lt::alert_cast<lt::torrent_error_alert>(a)) {
             emit(BTEventKindError, [self idFor:te->handle], te->error.message());
         } else if (auto *lf = lt::alert_cast<lt::listen_failed_alert>(a)) {
             emit(BTEventKindListenFailed, nil, lf->error.message() + " (port " + std::to_string(lf->port) + ")");
         } else if (auto *pm = lt::alert_cast<lt::portmap_alert>(a)) {
-            emit(BTEventKindPortMapped, nil, std::to_string(pm->external_port));
+            _mappings[mappingKey(pm->map_transport, pm->mapping, pm->local_address)] = pm->external_port;
         } else if (auto *pe = lt::alert_cast<lt::portmap_error_alert>(a)) {
+            _mappings.erase(mappingKey(pe->map_transport, pe->mapping, pe->local_address));
             emit(BTEventKindPortMapFailed, nil, pe->error.message());
         } else if (auto *ip = lt::alert_cast<lt::external_ip_alert>(a)) {
             emit(BTEventKindExternalAddress, nil, ip->external_address.to_string());
@@ -893,11 +910,17 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
     if (!_session) return;
     lt::settings_pack pack;
     fill(pack, settings);
+    // libtorrent drops its port mappings in these cases without saying so.
+    auto const &interfaces = pack.get_str(lt::settings_pack::listen_interfaces);
+    if (interfaces != _listenInterfaces || !pack.get_bool(lt::settings_pack::enable_upnp)) _mappings.clear();
+    _listenInterfaces = interfaces;
     _session->apply_settings(std::move(pack));
 }
 
-- (void)refreshNetwork {
-    if (_session) _session->reopen_network_sockets({});
+- (void)refreshNetworkAndMapPorts:(BOOL)mapPorts {
+    if (!_session) return;
+    if (mapPorts) _mappings.clear();
+    _session->reopen_network_sockets(mapPorts ? lt::session_handle::reopen_map_ports : lt::reopen_network_flags_t{});
 }
 
 - (void)reconnectPeers {
@@ -915,6 +938,20 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
         } catch (std::exception const &) {
         }
     }
+    for (auto const &[key, h] : _previews) {
+        try {
+            h.set_flags(enablePEX ? lt::torrent_flags_t{} : lt::torrent_flags::disable_pex, lt::torrent_flags::disable_pex);
+        } catch (std::exception const &) {
+        }
+    }
+}
+
+- (BOOL)isPEXEnabledForTorrent:(NSString *)torrentID {
+    __block BOOL result = NO;
+    [self with:torrentID do:^(lt::torrent_handle &h) {
+        result = !(h.flags() & lt::torrent_flags::disable_pex);
+    }];
+    return result;
 }
 
 - (void)setBlocklist:(BTBlocklist *)blocklist {
@@ -954,7 +991,7 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
         [self requestSave:h onlyIfChanged:NO];
         return key;
     } catch (lt::system_error const &e) {
-        if (error) *error = makeError(e.code() == lt::errors::duplicate_torrent ? @"This torrent is already in your list." : str(e.code().message()));
+        setAddError(error, e);
         return nil;
     } catch (std::exception const &e) {
         setError(error, e);
@@ -980,7 +1017,7 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
     }
 }
 
-- (NSString *)beginMagnetPreview:(NSString *)magnet error:(NSError **)error {
+- (NSString *)beginMagnetPreview:(NSString *)magnet enablePEX:(BOOL)enablePEX error:(NSError **)error {
     if (!_session) {
         if (error) *error = makeError(@"The engine is not running.");
         return nil;
@@ -992,12 +1029,13 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
         atp.file_priorities.clear();
         atp.flags |= default_dont_download | duplicate_is_error;
         atp.flags &= ~(paused | auto_managed | update_subscribe);
+        if (!enablePEX) atp.flags |= disable_pex;
         auto h = _session->add_torrent(std::move(atp));
         NSString *key = NSUUID.UUID.UUIDString;
         _previews[cpp(key)] = h;
         return key;
     } catch (lt::system_error const &e) {
-        if (error) *error = makeError(e.code() == lt::errors::duplicate_torrent ? @"This torrent is already in your list." : str(e.code().message()));
+        setAddError(error, e);
         return nil;
     } catch (std::exception const &e) {
         setError(error, e);
@@ -1134,23 +1172,51 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
     }];
 }
 
-- (void)moveStorage:(NSString *)torrentID toPath:(NSString *)destination {
+- (BOOL)moveStorage:(NSString *)torrentID toPath:(NSString *)destination {
+    __block BOOL started = NO;
     [self with:torrentID do:^(lt::torrent_handle &h) {
         // libtorrent would find the torrent's own files there and call it a conflict.
         auto const st = h.status(lt::torrent_handle::query_save_path);
         if (!st.moving_storage && [str(st.save_path).stringByStandardizingPath isEqualToString:destination.stringByStandardizingPath]) return;
         // Never overwrite something that already exists at the destination.
         h.move_storage(path(destination), lt::move_flags_t::fail_if_exist);
+        started = YES;
     }];
+    return started;
 }
 
-- (void)moveInQueue:(NSString *)torrentID by:(NSInteger)direction {
-    [self with:torrentID do:^(lt::torrent_handle &h) {
-        if (direction <= -2) h.queue_position_top();
-        else if (direction == -1) h.queue_position_up();
-        else if (direction == 1) h.queue_position_down();
-        else if (direction >= 2) h.queue_position_bottom();
-    }];
+- (void)moveInQueue:(NSArray<NSString *> *)torrentIDs by:(NSInteger)direction {
+    // Finished torrents have no position. Magnet previews do, and count towards the end.
+    std::vector<std::pair<int, lt::torrent_handle>> moving;
+    int last = -1;
+    try {
+        for (auto const *handles : {&_handles, &_previews}) {
+            for (auto const &[key, h] : *handles) if (h.is_valid()) last = std::max(last, static_cast<int>(h.queue_position()));
+        }
+        for (NSString *torrentID in torrentIDs) {
+            auto h = [self handle:torrentID];
+            int const position = h ? static_cast<int>(h->queue_position()) : -1;
+            if (position >= 0) moving.emplace_back(position, *h);
+        }
+        std::sort(moving.begin(), moving.end(), [](auto const &a, auto const &b) { return a.first < b.first; });
+        // Start from the end they move towards, so that they don't overtake each other.
+        if (direction == 1 || direction <= -2) std::reverse(moving.begin(), moving.end());
+        // The best place still free: those already packed against the end stay put.
+        int limit = direction < 0 ? 0 : last;
+        for (auto const &[position, h] : moving) {
+            if (direction <= -2) h.queue_position_top();
+            else if (direction >= 2) h.queue_position_bottom();
+            else if (direction == -1) {
+                if (position > limit) h.queue_position_up();
+                limit = position > limit ? position : limit + 1;
+            } else if (direction == 1) {
+                if (position < limit) h.queue_position_down();
+                limit = position < limit ? position : limit - 1;
+            }
+        }
+    } catch (std::exception const &e) {
+        NSLog(@"Macintorrent: could not change the queue: %s", e.what());
+    }
 }
 
 - (void)addTracker:(NSString *)url torrent:(NSString *)torrentID {

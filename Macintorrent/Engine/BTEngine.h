@@ -5,6 +5,8 @@
 NS_ASSUME_NONNULL_BEGIN
 
 extern NSErrorDomain const BTErrorDomain;
+/// The error code when a torrent is already in the list. Everything else is 1.
+static NSInteger const BTErrorDuplicate = 2;
 
 typedef NS_ENUM(NSInteger, BTState) {
     BTStateCheckingResume,
@@ -25,9 +27,9 @@ typedef NS_ENUM(NSInteger, BTEventKind) {
     BTEventKindMetadataReceived,
     BTEventKindFinished,
     BTEventKindStorageMoved,
+    BTEventKindStorageMoveFailed,
     BTEventKindError,
     BTEventKindListenFailed,
-    BTEventKindPortMapped,
     BTEventKindPortMapFailed,
     BTEventKindExternalAddress,
 } NS_SWIFT_NAME(EngineEventKind);
@@ -166,6 +168,8 @@ NS_SWIFT_SENDABLE NS_SWIFT_NAME(EngineSnapshot)
 @property (nonatomic, readonly) int64_t sessionUploaded;
 @property (nonatomic, readonly) BOOL hasIncoming;
 @property (nonatomic, readonly) NSInteger listenPort;
+/// The port the router forwards to us, 0 if none.
+@property (nonatomic, readonly) NSInteger mappedPort;
 @end
 
 /// A parsed IP blocklist. Accepts P2P, DAT and CIDR lines. Loopback, private and
@@ -227,8 +231,8 @@ NS_SWIFT_NAME(TorrentCreationOptions)
 - (void)applySettings:(NSDictionary<NSString *, id> *)settings;
 /// Drops every peer and connects again, so that a stricter policy covers existing connections.
 - (void)reconnectPeers;
-/// Looks at the network interfaces and routes again.
-- (void)refreshNetwork;
+/// Looks at the network interfaces and routes again. Asks the router for the port again if wanted.
+- (void)refreshNetworkAndMapPorts:(BOOL)mapPorts;
 - (void)applyPerTorrentMaxConnections:(NSInteger)maxConnections maxUploads:(NSInteger)maxUploads enablePEX:(BOOL)enablePEX;
 /// Replaces the IP blocklist and drops connected peers that it covers. nil blocks nothing.
 - (void)setBlocklist:(nullable BTBlocklist *)blocklist;
@@ -236,7 +240,9 @@ NS_SWIFT_NAME(TorrentCreationOptions)
 - (nullable NSString *)addTorrentData:(NSData *)data options:(BTAddOptions *)options error:(NSError **)error;
 - (nullable NSString *)addMagnet:(NSString *)magnet options:(BTAddOptions *)options error:(NSError **)error;
 /// Joins the swarm to fetch metadata only. No payload is downloaded or saved.
-- (nullable NSString *)beginMagnetPreview:(NSString *)magnet error:(NSError **)error;
+- (nullable NSString *)beginMagnetPreview:(NSString *)magnet enablePEX:(BOOL)enablePEX error:(NSError **)error;
+/// Whether a torrent or preview may exchange peers.
+- (BOOL)isPEXEnabledForTorrent:(NSString *)torrentID;
 - (nullable NSString *)commitPreview:(NSString *)previewID options:(BTAddOptions *)options error:(NSError **)error;
 - (void)cancelPreview:(NSString *)previewID;
 
@@ -250,9 +256,10 @@ NS_SWIFT_NAME(TorrentCreationOptions)
 - (void)setSuperSeeding:(BOOL)on torrent:(NSString *)torrentID;
 - (void)setDownloadLimit:(NSInteger)down uploadLimit:(NSInteger)up torrent:(NSString *)torrentID;
 - (void)setPriority:(NSInteger)priority files:(NSArray<NSNumber *> *)indexes torrent:(NSString *)torrentID;
-- (void)moveStorage:(NSString *)torrentID toPath:(NSString *)path;
-/// -2 top, -1 up, 1 down, 2 bottom.
-- (void)moveInQueue:(NSString *)torrentID by:(NSInteger)direction;
+/// Returns NO if the data is already there. Otherwise a storage moved or failed event follows.
+- (BOOL)moveStorage:(NSString *)torrentID toPath:(NSString *)path;
+/// -2 top, -1 up, 1 down, 2 bottom. Torrents moved together keep their order.
+- (void)moveInQueue:(NSArray<NSString *> *)torrentIDs by:(NSInteger)direction;
 - (void)addTracker:(NSString *)url torrent:(NSString *)torrentID;
 - (void)removeTracker:(NSString *)url torrent:(NSString *)torrentID;
 - (BOOL)addPeer:(NSString *)address port:(NSInteger)port torrent:(NSString *)torrentID;

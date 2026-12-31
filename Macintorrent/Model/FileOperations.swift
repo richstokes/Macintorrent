@@ -118,14 +118,17 @@ nonisolated enum Blocklist {
         return try? parse(data)
     }
 
-    /// Fetches and parses a list, then saves it for next time. A list without rules throws,
-    /// so a broken download never replaces a good list.
+    /// Fetches and parses a list. One without rules throws, so a broken download never replaces a good list.
     @concurrent
-    static func refresh(_ source: String) async throws -> IPBlocklist {
+    static func refresh(_ source: String) async throws -> (list: IPBlocklist, data: Data) {
         let data = try await load(source)
-        let list = try parse(data)
+        return (try parse(data), data)
+    }
+
+    /// Keeps a list for the next launch.
+    @concurrent
+    static func save(_ data: Data) async {
         try? data.write(to: AppEnvironment.blocklistCache, options: .atomic)
-        return list
     }
 
     static func parse(_ data: Data) throws -> IPBlocklist {

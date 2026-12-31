@@ -56,7 +56,7 @@ struct MainView: View {
             Button("Remove and Move Data to Trash", role: .destructive) { store.remove(store.selection, trashData: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removing from the list leaves the downloaded files where they are.")
+            Text("Removing from the list leaves the downloaded files where they are. Files you chose to skip are never moved to the Trash.")
         }
         .onAppear { MainWindow.open = { openWindow(id: MainWindow.id) } }
     }
@@ -131,7 +131,10 @@ struct NetworkStatusView: View {
         let n = store.network
         if let error = n.listenError { return ("Can’t listen: \(error)", "xmark.circle.fill", .red) }
         if n.hasIncoming { return ("Reachable on port \(n.listenPort)", "checkmark.circle.fill", .green) }
-        if n.mappedPort != nil { return ("Port \(n.listenPort) forwarded", "checkmark.circle.fill", .green) }
+        if let port = n.mappedPort {
+            let text = port == n.listenPort ? "Port \(port) forwarded" : "Port \(port) forwarded to \(n.listenPort)"
+            return (text, "checkmark.circle.fill", .green)
+        }
         return ("No incoming peers yet", "circle.dotted", .secondary)
     }
 

@@ -49,7 +49,7 @@ actor TorrentEngine {
         engine = nil
     }
 
-    func refreshNetwork() { engine?.refreshNetwork() }
+    func refreshNetwork(mapPorts: Bool) { engine?.refreshNetworkAndMapPorts(mapPorts) }
 
     func apply(_ preferences: Preferences, alternate: Bool, port: Int, proxyPassword: String) {
         let old = self.preferences
@@ -168,7 +168,8 @@ actor TorrentEngine {
         try running().addMagnet(magnet, options: bridged(options))
     }
 
-    func beginPreview(magnet: String) throws -> String { try running().beginMagnetPreview(magnet) }
+    func beginPreview(magnet: String) throws -> String { try running().beginMagnetPreview(magnet, enablePEX: preferences.enablePEX) }
+    func isPEXEnabled(_ id: String) -> Bool { engine?.isPEXEnabled(forTorrent: id) ?? false }
 
     func commitPreview(_ id: String, options: AddOptions) throws -> String {
         try running().commitPreview(id, options: bridged(options))
@@ -178,10 +179,18 @@ actor TorrentEngine {
 
     // MARK: Control
 
-    func remove(_ id: String) {
-        engine?.removeTorrent(id)
-        statuses[id] = nil
-        policies[id] = nil
+    /// Removes everything in one go and returns the files each torrent owns.
+    @discardableResult
+    func remove(_ ids: [String]) -> [String: [String]] {
+        var owned: [String: [String]] = [:]
+        for id in ids {
+            // A skipped file was never written, so anything at its path is the user's own.
+            owned[id] = files(id).filter { $0.priority > 0 }.map(\.path)
+            engine?.removeTorrent(id)
+            statuses[id] = nil
+            policies[id] = nil
+        }
+        return owned
     }
     func pause(_ ids: [String]) { ids.forEach { engine?.pause($0) } }
     func resume(_ ids: [String]) { ids.forEach { engine?.resume($0) } }
@@ -191,10 +200,11 @@ actor TorrentEngine {
     func setSequential(_ on: Bool, _ ids: [String]) { ids.forEach { engine?.setSequential(on, torrent: $0) } }
     func setSuperSeeding(_ on: Bool, _ ids: [String]) { ids.forEach { engine?.setSuperSeeding(on, torrent: $0) } }
     func setLimits(down: Int, up: Int, _ id: String) { engine?.setDownloadLimit(down, uploadLimit: up, torrent: id) }
-    func move(_ id: String, to path: String) { engine?.moveStorage(id, toPath: path) }
+    /// False if the data is already there. Otherwise an event tells how it went.
+    @discardableResult
+    func move(_ id: String, to path: String) -> Bool { engine?.moveStorage(id, toPath: path) ?? true }
     func moveInQueue(_ ids: [String], by direction: Int) {
-        // Moving down or to the top in reverse keeps the relative order of a multiple selection.
-        for id in (direction == 1 || direction == -2) ? ids.reversed() : ids { engine?.move(inQueue: id, by: direction) }
+        engine?.move(inQueue: ids, by: direction)
     }
     func setPriority(_ priority: Int, files: [Int], torrent id: String) {
         engine?.setPriority(priority, files: files.map { NSNumber(value: $0) }, torrent: id)

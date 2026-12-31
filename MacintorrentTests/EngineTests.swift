@@ -187,7 +187,57 @@ struct EngineTests {
         preferences.networkInterface = "127.0.0.1"
         let engine = BTEngine(dataDirectory: node.root, settings: preferences.engineSettings(alternate: false, port: node.port, proxyPassword: ""))
         engine.shutdown()
-        #expect(throws: (any Error).self) { try engine.beginMagnetPreview("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567") }
+        #expect(throws: (any Error).self) { try engine.beginMagnetPreview("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567", enablePEX: true) }
+    }
+
+    @Test func movingSeveralInTheQueueKeepsTheirOrder() async throws {
+        let node = try Node()
+        defer { try? FileManager.default.removeItem(at: node.root) }
+        _ = await node.start(.prefer)
+        var ids: [String: String] = [:]
+        for name in ["A", "B", "C", "D"] {
+            let file = node.root.appending(path: name)
+            try Data(name.utf8).write(to: file)
+            let id = try await node.engine.add(file: try await TorrentCreation(source: file).run(), options: AddOptions(savePath: node.files.path(percentEncoded: false), paused: true))
+            ids[id] = name
+        }
+        func order(after move: [String], by direction: Int) async -> String {
+            let chosen = move.compactMap { name in ids.first { $0.value == name }?.key }
+            await node.engine.moveInQueue(chosen, by: direction)
+            for _ in 0..<4 {
+                await node.poll()
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            return node.statuses.values.sorted { $0.queuePosition < $1.queuePosition }.compactMap { ids[$0.torrentID] }.joined()
+        }
+        #expect(await order(after: ["A", "B"], by: -1) == "ABCD")
+        #expect(await order(after: ["C", "D"], by: 1) == "ABCD")
+        #expect(await order(after: ["B", "D"], by: -1) == "BADC")
+        #expect(await order(after: ["B", "A"], by: 1) == "DBAC")
+        #expect(await order(after: ["B", "C"], by: -2) == "BCDA")
+        #expect(await order(after: ["B", "D"], by: 2) == "CABD")
+        await node.engine.shutdown()
+    }
+
+    @Test func magnetPreviewsFollowThePEXSetting() async throws {
+        let node = try Node()
+        defer { try? FileManager.default.removeItem(at: node.root) }
+        var preferences = Preferences()
+        preferences.enableDHT = false
+        preferences.enableLSD = false
+        preferences.portMapping = false
+        preferences.networkInterface = "127.0.0.1"
+        preferences.enablePEX = false
+        await node.engine.start(directory: node.root, preferences: preferences, alternate: false, port: node.port, proxyPassword: "")
+        let id = try await node.engine.beginPreview(magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+        #expect(await !node.engine.isPEXEnabled(id))
+        preferences.enablePEX = true
+        await node.engine.apply(preferences, alternate: false, port: node.port, proxyPassword: "")
+        #expect(await node.engine.isPEXEnabled(id))
+        preferences.enablePEX = false
+        await node.engine.apply(preferences, alternate: false, port: node.port, proxyPassword: "")
+        #expect(await !node.engine.isPEXEnabled(id))
+        await node.engine.shutdown()
     }
 
     @Test func hugeSpeedLimitsStayLimits() async throws {
@@ -243,7 +293,7 @@ struct EngineTests {
         #expect(await again.start(.prefer) == 1)
         #expect(await wait(10, again) { again.statuses[id]?.state == .finished })
         #expect(await again.engine.files(id).first { $0.index == two.index }?.priority == 0)
-        await again.engine.remove(id)
+        await again.engine.remove([id])
         await again.engine.shutdown()
         #expect(try FileManager.default.contentsOfDirectory(atPath: peer.root.appending(path: "data/Resume").path(percentEncoded: false)).isEmpty)
     }

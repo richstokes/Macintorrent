@@ -32,12 +32,13 @@ final class SystemIntegration {
     }
 
     func requestNotificationPermission() {
-        guard !askedForNotifications else { return }
+        guard !askedForNotifications, !AppDelegate.isTesting else { return }
         askedForNotifications = true
         Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) }
     }
 
     func notify(title: String, body: String) {
+        guard !AppDelegate.isTesting else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body

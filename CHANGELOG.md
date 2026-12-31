@@ -4,7 +4,15 @@ Newest first.
 
 ## Unreleased
 
-Nothing yet.
+- Moving a torrent's data to the Trash leaves files you chose to skip alone, in case something of yours has the same name
+- Quitting right after removing torrents no longer brings some of them back
+- If finished data can't be moved to its folder, you're told and it's tried again the next time the app opens
+- A failed Move Data no longer loses track of where the finished download belongs
+- Watched torrent files wait for the download folder if it isn't available
+- Turning off peer exchange also covers magnet links that are still being looked up
+- Switching blocklists while one is downloading no longer brings back the old list at the next launch
+- Moving several torrents up or down the queue keeps their order
+- The port forwarding status keeps up with changes and shows the router's port
 
 ## 0.1.2 - 2026-12-31
 
