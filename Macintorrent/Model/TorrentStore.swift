@@ -73,6 +73,10 @@ final class TorrentStore {
     @ObservationIgnored private var watchInvalid: [URL: Date] = [:]
     /// Moves under way. True for one the user asked for, false for the one after completion.
     @ObservationIgnored private var moves: [Torrent.ID: Bool] = [:]
+    /// Torrents whose failed writes the user knows about. The engine keeps retrying, and one alert is enough.
+    @ObservationIgnored private var writeFailuresTold: Set<Torrent.ID> = []
+    /// Of those, the ones resumed since, which makes another failure news.
+    @ObservationIgnored private var writesRetried: Set<Torrent.ID> = []
     @ObservationIgnored private var removals: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var blocklistSave: Task<Void, Never>?
     @ObservationIgnored private var restoredCount = 0
@@ -179,6 +183,7 @@ final class TorrentStore {
         for status in snapshot.changed where !removed.contains(status.torrentID) { statuses[status.torrentID] = status }
         snapshot.events.forEach(handle)
         publish(snapshot)
+        snapshot.changed.forEach(checkWrites)
         enforceSeedLimits()
 
         if alternateActive != appliedAlternate { preferencesChanged() }
@@ -302,6 +307,24 @@ final class TorrentStore {
         if prefs.notifyOnError { system.notify(title: name, body: "Could not move the data: \(reason)") }
         // It may have finished while the user's own move was in the way.
         if byUser, meta(id).completionHandled, let final = meta(id).finalPath { move(id, to: final, byUser: false) }
+    }
+
+    private func checkWrites(_ status: EngineStatus) {
+        let id = status.torrentID
+        guard status.writeFailed, statuses[id] != nil else {
+            if writesRetried.remove(id) != nil { writeFailuresTold.remove(id) }
+            return
+        }
+        guard writeFailuresTold.insert(id).inserted else { return }
+        let torrent = Torrent(status: status, meta: meta(id))
+        let reason = status.errorMessage ?? "Can’t save the download"
+        log.error("\(reason, privacy: .public)")
+        alert = UserAlert(
+            title: "“\(torrent.name)” has stopped downloading",
+            message: "\(reason). Once that’s fixed, choose Resume to carry on."
+                + (status.autoManaged ? " Macintorrent also tries again every 10 minutes." : "")
+        )
+        if prefs.notifyOnError { system.notify(title: torrent.name, body: reason) }
     }
 
     private func enforceSeedLimits() {
@@ -586,8 +609,8 @@ final class TorrentStore {
     var selectedIDs: Set<Torrent.ID> { Set(selectedTorrents.map(\.id)) }
 
     func pause(_ ids: Set<Torrent.ID>) { run { await $0.pause(Array(ids)) } }
-    func resume(_ ids: Set<Torrent.ID>) { run { await $0.resume(Array(ids)) } }
-    func forceStart(_ ids: Set<Torrent.ID>) { run { await $0.forceStart(Array(ids)) } }
+    func resume(_ ids: Set<Torrent.ID>) { writesRetried.formUnion(writeFailuresTold.intersection(ids)); run { await $0.resume(Array(ids)) } }
+    func forceStart(_ ids: Set<Torrent.ID>) { writesRetried.formUnion(writeFailuresTold.intersection(ids)); run { await $0.forceStart(Array(ids)) } }
     func recheck(_ ids: Set<Torrent.ID>) { run { await $0.recheck(Array(ids)) } }
     func reannounce(_ ids: Set<Torrent.ID>) { run { await $0.reannounce(Array(ids)) } }
     func setSequential(_ on: Bool, _ ids: Set<Torrent.ID>) { run { await $0.setSequential(on, Array(ids)) } }
@@ -621,6 +644,8 @@ final class TorrentStore {
             library.torrents[t.id] = nil
             torrentHistory[t.id] = nil
             moves[t.id] = nil
+            writeFailuresTold.remove(t.id)
+            writesRetried.remove(t.id)
         }
         libraryDirty = true
         publish()

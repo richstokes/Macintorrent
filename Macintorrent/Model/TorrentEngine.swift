@@ -99,6 +99,10 @@ actor TorrentEngine {
         for (id, status) in statuses {
             guard status.state == .downloading, !status.paused else {
                 policies[id] = nil
+                // How fast they send stops mattering once we only upload.
+                if status.state == .finished || status.state == .seeding, engine.ignoredPeerCount(forTorrent: id) > 0 {
+                    engine.allowIgnoredPeers(forTorrent: id)
+                }
                 continue
             }
             let ignored = engine.ignoredPeerCount(forTorrent: id)

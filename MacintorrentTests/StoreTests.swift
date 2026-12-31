@@ -113,6 +113,20 @@ struct StoreTests {
             return (try await TorrentCreation(source: source).run(), source)
         }
 
+        var seedPort: Int { settings.preferences.listenPort + 1 }
+
+        /// Another client that has the data, ready to be connected to.
+        func seed(_ data: Data, _ source: URL) async throws -> TorrentEngine {
+            let seed = TorrentEngine()
+            await seed.start(directory: other, preferences: settings.preferences, alternate: false, port: seedPort, proxyPassword: "")
+            _ = try await seed.add(file: data, options: AddOptions(savePath: source.deletingLastPathComponent().path(percentEncoded: false), skipHashCheck: true))
+            for _ in 0..<100 {
+                if await seed.poll()?.changed.contains(where: { $0.state == .seeding && !$0.paused }) == true { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            return seed
+        }
+
         func request(_ data: Data) throws -> AddRequest {
             AddRequest(source: .file(data, url: nil), metainfo: try Metainfo(data: data), preferences: settings.preferences)
         }
@@ -249,23 +263,43 @@ struct StoreTests {
         let blocker = profile.final.appending(path: "Show")
         try Data().write(to: blocker)
 
-        let seed = TorrentEngine()
-        var preferences = profile.settings.preferences
-        preferences.listenPort += 1
-        await seed.start(directory: profile.other, preferences: preferences, alternate: false, port: preferences.listenPort, proxyPassword: "")
-        _ = try await seed.add(file: data, options: AddOptions(savePath: source.deletingLastPathComponent().path(percentEncoded: false), skipHashCheck: true))
-        for _ in 0..<100 {
-            if await seed.poll()?.changed.contains(where: { $0.state == .seeding && !$0.paused }) == true { break }
-            try await Task.sleep(for: .milliseconds(100))
-        }
         let id = try #require(store.torrents.first?.id)
-        _ = await store.engine.addPeer("127.0.0.1", port: preferences.listenPort, id)
+        let seed = try await profile.seed(data, source)
+        _ = await store.engine.addPeer("127.0.0.1", port: profile.seedPort, id)
         #expect(await wait { store.torrents.first?.phase == .error })
         #expect(store.torrents.first?.status.autoManaged == true)
 
         try FileManager.default.removeItem(at: blocker)
         store.resumeAll()
         #expect(await wait { [.downloading, .seeding].contains(store.torrents.first?.phase) })
+        await seed.shutdown()
+        await store.shutdown()
+    }
+
+    @Test func aDownloadThatCannotBeSavedSaysSo() async throws {
+        let profile = try Profile()
+        profile.settings.preferences.useIncompleteFolder = false
+        let (data, source) = try await profile.torrent("Show", ["a.bin": Data(repeating: 7, count: 400_000)])
+        let store = await profile.launch()
+        await store.commit(try profile.request(data))
+        #expect(await wait { store.torrents.first?.phase == .downloading })
+        let folder = profile.final.path(percentEncoded: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+        let id = try #require(store.torrents.first?.id)
+        let seed = try await profile.seed(data, source)
+        _ = await store.engine.addPeer("127.0.0.1", port: profile.seedPort, id)
+        #expect(await wait { store.torrents.first?.phase == .error })
+        #expect(store.torrents.first?.status.errorMessage?.contains("Permission denied") == true)
+        #expect(store.alert?.message.contains("Permission denied") == true)
+        // Said once.
+        store.alert = nil
+        try await Task.sleep(for: .seconds(2))
+        #expect(store.alert == nil)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+        store.resume([id])
+        #expect(await wait { store.torrents.first?.isFinished == true && store.torrents.first?.phase != .error })
         await seed.shutdown()
         await store.shutdown()
     }

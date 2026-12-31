@@ -238,7 +238,7 @@ private struct ConnectionsPane: View {
             Section("Slow peers") {
                 Toggle(isOn: $settings.preferences.replaceSlowPeers) {
                     Text("Replace slow peers")
-                    Text("When a torrent runs out of connections and other peers are waiting, drops the ones that send too little and ignores them until Macintorrent is next opened.")
+                    Text("When a torrent runs out of connections and other peers are waiting, drops the ones that send too little and ignores them until it has finished or Macintorrent is next opened.")
                 }
                 if settings.preferences.replaceSlowPeers {
                     NumberRow("Slower than", $settings.preferences.slowPeerThreshold, in: 1...100_000, step: 50, unit: "KB/s")

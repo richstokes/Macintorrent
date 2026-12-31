@@ -227,10 +227,10 @@ std::optional<lt::tcp::endpoint> parseEndpoint(std::string const &text) {
 @end
 
 @interface BTTorrentStatus ()
-- (instancetype)initWithStatus:(lt::torrent_status const &)st torrentID:(NSString *)torrentID;
+- (instancetype)initWithStatus:(lt::torrent_status const &)st torrentID:(NSString *)torrentID writeError:(NSString *)writeError;
 @end
 @implementation BTTorrentStatus
-- (instancetype)initWithStatus:(lt::torrent_status const &)st torrentID:(NSString *)torrentID {
+- (instancetype)initWithStatus:(lt::torrent_status const &)st torrentID:(NSString *)torrentID writeError:(NSString *)writeError {
     if (!(self = [super init])) return nil;
     _torrentID = [torrentID copy];
     _name = str(st.name);
@@ -245,6 +245,10 @@ std::optional<lt::tcp::endpoint> parseEndpoint(std::string const &text) {
             }
         }
         _errorMessage = str(message);
+    } else if ((st.flags & lt::torrent_flags::upload_mode) && !(st.flags & lt::torrent_flags::paused) && !st.is_finished) {
+        // libtorrent doesn't count this as an error. It just stops downloading.
+        _writeFailed = YES;
+        _errorMessage = [NSString stringWithFormat:@"Can’t save the download: %@", writeError ?: @"writing failed"];
     }
     switch (st.state) {
         case lt::torrent_status::checking_files: _state = BTStateChecking; break;
@@ -632,6 +636,8 @@ static bool addLine(lt::ip_filter &filter, std::string_view line) {
     // External ports by mapping. A router can answer over both UPnP and NAT-PMP.
     std::map<std::string, int> _mappings;
     std::string _listenInterfaces;
+    // The last file error by torrent.
+    NSMutableDictionary<NSString *, NSString *> *_writeErrors;
 }
 
 + (NSString *)libraryVersion {
@@ -660,6 +666,7 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
 - (instancetype)initWithDataDirectory:(NSURL *)directory settings:(NSDictionary<NSString *, id> *)settings {
     raiseFileLimit();
     if (!(self = [super init])) return nil;
+    _writeErrors = [NSMutableDictionary dictionary];
     _resumeDirectory = [directory URLByAppendingPathComponent:@"Resume" isDirectory:YES];
     _sessionFile = [directory URLByAppendingPathComponent:@"session.state"];
     _orderFile = [directory URLByAppendingPathComponent:@"queue.plist"];
@@ -744,6 +751,7 @@ static void fill(lt::settings_pack &pack, NSDictionary<NSString *, id> *settings
             auto atp = lt::read_resume_data(span(d));
             atp.max_connections = (int)maxConnections;
             atp.max_uploads = (int)maxUploads;
+            atp.flags &= ~lt::torrent_flags::upload_mode; // the disk may have room again
             if (enablePEX) atp.flags &= ~lt::torrent_flags::disable_pex;
             else atp.flags |= lt::torrent_flags::disable_pex;
             auto ignored = attachIgnoredPeers(atp);
@@ -867,7 +875,7 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
     for (lt::alert *a : alerts) {
         if (auto *su = lt::alert_cast<lt::state_update_alert>(a)) {
             for (auto const &st : su->status) {
-                if (NSString *key = [self idFor:st.handle]) changed[key] = [[BTTorrentStatus alloc] initWithStatus:st torrentID:key];
+                if (NSString *key = [self idFor:st.handle]) changed[key] = [[BTTorrentStatus alloc] initWithStatus:st torrentID:key writeError:_writeErrors[key]];
             }
         } else if (auto *ss = lt::alert_cast<lt::session_stats_alert>(a)) {
             auto const c = ss->counters();
@@ -906,6 +914,9 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
         } else if (auto *mf = lt::alert_cast<lt::storage_moved_failed_alert>(a)) {
             // There is no error code when something is in the way.
             emit(BTEventKindStorageMoveFailed, [self idFor:mf->handle], mf->error ? mf->error.message() : "A file with the same name is already there");
+        } else if (auto *fe = lt::alert_cast<lt::file_error_alert>(a)) {
+            // Shown if the torrent stops because of it, see BTTorrentStatus.
+            if (NSString *key = [self idFor:fe->handle]) _writeErrors[key] = str(fe->error.message());
         } else if (auto *te = lt::alert_cast<lt::torrent_error_alert>(a)) {
             emit(BTEventKindError, [self idFor:te->handle], te->error.message());
         } else if (auto *lf = lt::alert_cast<lt::listen_failed_alert>(a)) {
@@ -1106,6 +1117,7 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
     auto h = it->second;
     _ids.erase(h);
     _ignored.erase(cpp(torrentID));
+    [_writeErrors removeObjectForKey:torrentID];
     _handles.erase(it);
     if (_session && h.is_valid()) _session->remove_torrent(h, lt::session_handle::delete_partfile);
     [NSFileManager.defaultManager removeItemAtURL:[self resumeFile:torrentID] error:nil];
@@ -1123,7 +1135,8 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
 - (void)resume:(NSString *)torrentID {
     [self with:torrentID do:^(lt::torrent_handle &h) {
         h.clear_error();
-        h.unset_flags(lt::torrent_flags::stop_when_ready); // set by recheck
+        // Set by recheck and by a failed write.
+        h.unset_flags(lt::torrent_flags::stop_when_ready | lt::torrent_flags::upload_mode);
         h.set_flags(lt::torrent_flags::auto_managed);
     }];
 }
@@ -1131,7 +1144,7 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
 - (void)forceStart:(NSString *)torrentID {
     [self with:torrentID do:^(lt::torrent_handle &h) {
         h.clear_error();
-        h.unset_flags(lt::torrent_flags::auto_managed | lt::torrent_flags::stop_when_ready);
+        h.unset_flags(lt::torrent_flags::auto_managed | lt::torrent_flags::stop_when_ready | lt::torrent_flags::upload_mode);
         h.resume();
     }];
 }

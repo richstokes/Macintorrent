@@ -177,6 +177,15 @@ struct EngineTests {
         await peer.engine.shutdown()
     }
 
+    @Test func slowPeersAreAllowedBackWhenSeeding() async throws {
+        let (node, id, _) = try await seeded(.v1, .prefer)
+        defer { try? FileManager.default.removeItem(at: node.root) }
+        await node.engine.ignorePeers(["127.0.0.1:9"], id)
+        #expect(await node.engine.ignoredPeerCount(id) == 1)
+        #expect(await wait(12, node) { await node.engine.ignoredPeerCount(id) == 0 })
+        await node.engine.shutdown()
+    }
+
     @Test func engineRefusesWorkAfterShutdown() throws {
         let node = try Node()
         defer { try? FileManager.default.removeItem(at: node.root) }

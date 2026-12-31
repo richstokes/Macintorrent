@@ -52,6 +52,9 @@ NS_SWIFT_SENDABLE NS_SWIFT_NAME(EngineStatus)
 @property (nonatomic, readonly) BTState state;
 @property (nonatomic, readonly) BOOL paused;
 @property (nonatomic, readonly) BOOL autoManaged;
+/// Downloading has stopped because the data can't be written, for example on a full disk.
+/// errorMessage says why. The engine tries again every 10 minutes if autoManaged.
+@property (nonatomic, readonly) BOOL writeFailed;
 /// Being checked, and stops again afterwards.
 @property (nonatomic, readonly) BOOL stopsAfterCheck;
 @property (nonatomic, readonly) BOOL sequential;
