@@ -52,6 +52,8 @@ NS_SWIFT_SENDABLE NS_SWIFT_NAME(EngineStatus)
 @property (nonatomic, readonly) BTState state;
 @property (nonatomic, readonly) BOOL paused;
 @property (nonatomic, readonly) BOOL autoManaged;
+/// Being checked, and stops again afterwards.
+@property (nonatomic, readonly) BOOL stopsAfterCheck;
 @property (nonatomic, readonly) BOOL sequential;
 @property (nonatomic, readonly) BOOL superSeeding;
 @property (nonatomic, readonly) BOOL hasMetadata;
@@ -278,7 +280,7 @@ NS_SWIFT_NAME(TorrentCreationOptions)
 /// One byte per piece: 0 missing, 1 downloading, 2 complete.
 - (NSData *)pieceMapForTorrent:(NSString *)torrentID;
 - (nullable NSString *)magnetLinkForTorrent:(NSString *)torrentID;
-- (nullable NSData *)torrentFileForTorrent:(NSString *)torrentID;
+- (nullable NSData *)torrentFileForTorrent:(NSString *)torrentID error:(NSError **)error;
 
 /// Hashes the source and returns the .torrent contents. Blocks, so call it off the
 /// main thread. `progress` gets 0...1 on the calling thread; return NO to cancel.

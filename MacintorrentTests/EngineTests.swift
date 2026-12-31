@@ -240,6 +240,41 @@ struct EngineTests {
         await node.engine.shutdown()
     }
 
+    @Test func quickPriorityChangesAllStick() async throws {
+        let node = try Node()
+        defer { try? FileManager.default.removeItem(at: node.root) }
+        let folder = node.root.appending(path: "Many")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for i in 0..<40 { try Data(repeating: UInt8(i), count: 20_000).write(to: folder.appending(path: "\(i).bin")) }
+        _ = await node.start(.prefer)
+        let id = try await node.engine.add(file: try await TorrentCreation(source: folder).run(), options: AddOptions(savePath: node.files.path(percentEncoded: false)))
+        #expect(await wait(10, node) { node.statuses[id]?.state == .downloading })
+        let indexes = await node.engine.files(id).map(\.index)
+        #expect(indexes.count == 40)
+        for index in indexes { await node.engine.setPriority(index % 2 == 0 ? 0 : 7, files: [index], torrent: id) }
+        #expect(await wait(5, node) { await node.engine.files(id).allSatisfy { $0.priority == ($0.index % 2 == 0 ? 0 : 7) } })
+        await node.engine.shutdown()
+    }
+
+    /// Resuming must win over the pause that follows checking a stopped torrent.
+    @Test(arguments: [false, true])
+    func resumingDuringACheckSticks(force: Bool) async throws {
+        let (node, id, _) = try await seeded(.v1, .prefer)
+        defer { try? FileManager.default.removeItem(at: node.root) }
+        await node.engine.pause([id])
+        #expect(await wait(5, node) { node.statuses[id]?.paused == true && node.statuses[id]?.autoManaged == false })
+        await node.engine.recheck([id])
+        if force { await node.engine.forceStart([id]) } else { await node.engine.resume([id]) }
+        try await Task.sleep(for: .seconds(1))
+        #expect(await wait(5, node) { node.statuses[id]?.state == .seeding && node.statuses[id]?.paused == false })
+        // Without that it still pauses again.
+        await node.engine.pause([id])
+        await node.engine.recheck([id])
+        try await Task.sleep(for: .seconds(1))
+        #expect(await wait(5, node) { node.statuses[id]?.state == .seeding && node.statuses[id]?.paused == true })
+        await node.engine.shutdown()
+    }
+
     @Test func hugeSpeedLimitsStayLimits() async throws {
         let (node, id, _) = try await seeded(.v1, .prefer)
         defer { try? FileManager.default.removeItem(at: node.root) }

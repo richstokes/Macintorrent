@@ -221,5 +221,5 @@ actor TorrentEngine {
     func trackers(_ id: String) -> [EngineTracker] { engine?.trackers(forTorrent: id) ?? [] }
     func pieceMap(_ id: String) -> Data { engine?.pieceMap(forTorrent: id) ?? Data() }
     func magnetLink(_ id: String) -> String? { engine?.magnetLink(forTorrent: id) }
-    func torrentFile(_ id: String) -> Data? { engine?.torrentFile(forTorrent: id) }
+    func torrentFile(_ id: String) throws -> Data { try running().torrentFile(forTorrent: id) }
 }

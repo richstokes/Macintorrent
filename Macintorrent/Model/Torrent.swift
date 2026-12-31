@@ -11,6 +11,19 @@ nonisolated struct TorrentMeta: Codable, Equatable, Sendable {
     var ratioLimit: Double?
 }
 
+nonisolated extension TorrentMeta {
+    /// Fields added in a later version are missing from older files. That must not cost the rest.
+    init(from decoder: any Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        label = try saved.decodeIfPresent(String.self, forKey: .label) ?? label
+        finalPath = try saved.decodeIfPresent(String.self, forKey: .finalPath)
+        completionHandled = try saved.decodeIfPresent(Bool.self, forKey: .completionHandled) ?? completionHandled
+        seedLimitHandled = try saved.decodeIfPresent(Bool.self, forKey: .seedLimitHandled) ?? seedLimitHandled
+        ratioLimit = try saved.decodeIfPresent(Double.self, forKey: .ratioLimit)
+    }
+}
+
 nonisolated enum TorrentPhase: Int, Sendable {
     case error, checking, fetchingMetadata, downloading, moving, seeding, queued, paused, completed
 
@@ -64,6 +77,9 @@ nonisolated struct Torrent: Identifiable, Equatable, Sendable {
     var isFinished: Bool { status.state == .finished || status.state == .seeding }
     /// Stopped by the user, as opposed to waiting in the queue.
     var isStopped: Bool { status.paused && !status.autoManaged }
+
+    /// Includes failed torrents, and stopped ones that are only running to be checked.
+    var canResume: Bool { isStopped || phase == .error || status.stopsAfterCheck }
 
     var phase: TorrentPhase {
         if status.errorMessage != nil { return .error }

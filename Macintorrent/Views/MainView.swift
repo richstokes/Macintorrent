@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 struct MainView: View {
     @Environment(TorrentStore.self) private var store
     @Environment(\.openWindow) private var openWindow
-    @State private var search = ""
     @State private var dropTargeted = false
 
     private var selected: [Torrent] { store.selectedTorrents }
@@ -16,10 +15,10 @@ struct MainView: View {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 300)
         } detail: {
-            TorrentTable(search: search)
+            TorrentTable()
                 .navigationTitle(store.filter?.title ?? "All")
                 .navigationSubtitle("↓ \(Format.rate(store.network.downloadRate))  ↑ \(Format.rate(store.network.uploadRate))")
-                .searchable(text: $search, prompt: "Search torrents")
+                .searchable(text: $store.search, prompt: "Search torrents")
                 .toolbar { toolbar }
         }
         .inspector(isPresented: $store.showInspector) {
@@ -51,9 +50,9 @@ struct MainView: View {
             Text(store.alert?.message ?? "")
         }
         .confirmationDialog(removalTitle, isPresented: $store.showRemoveConfirmation) {
-            Button("Remove from List") { store.remove(store.selection, trashData: false) }
+            Button("Remove from List") { store.remove(store.removalTargets, trashData: false) }
                 .keyboardShortcut(.defaultAction)
-            Button("Remove and Move Data to Trash", role: .destructive) { store.remove(store.selection, trashData: true) }
+            Button("Remove and Move Data to Trash", role: .destructive) { store.remove(store.removalTargets, trashData: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Removing from the list leaves the downloaded files where they are. Files you chose to skip are never moved to the Trash.")
@@ -62,7 +61,8 @@ struct MainView: View {
     }
 
     private var removalTitle: String {
-        selected.count == 1 ? "Remove “\(selected[0].name)”?" : "Remove \(selected.count) torrents?"
+        let doomed = store.torrents.filter { store.removalTargets.contains($0.id) }
+        return doomed.count == 1 ? "Remove “\(doomed[0].name)”?" : "Remove \(doomed.count) torrents?"
     }
 
     @ToolbarContentBuilder
@@ -81,10 +81,10 @@ struct MainView: View {
         }
         ToolbarSpacer(.fixed)
         ToolbarItemGroup {
-            Button("Resume", systemImage: "play.fill") { store.resume(store.selection) }
+            Button("Resume", systemImage: "play.fill") { store.resume(store.selectedIDs) }
                 .disabled(!selected.contains { $0.isStopped || $0.phase == .error })
                 .help("Resume the selected torrents")
-            Button("Pause", systemImage: "pause.fill") { store.pause(store.selection) }
+            Button("Pause", systemImage: "pause.fill") { store.pause(store.selectedIDs) }
                 .disabled(!selected.contains { !$0.isStopped })
                 .help("Pause the selected torrents")
             Button("Remove", systemImage: "trash") { store.requestRemoval() }

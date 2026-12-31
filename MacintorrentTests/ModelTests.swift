@@ -190,6 +190,20 @@ struct FileTests {
 }
 
 struct BlocklistTests {
+    @Test func datLinesCanAllow() {
+        let list = IPBlocklist(data: Data("""
+        001.000.000.000 - 001.000.000.255 , 126 , blocked
+        002.000.000.000 - 002.000.000.255 , 127 , allowed
+        003.000.000.000 - 003.000.000.255 , 200 , allowed: with a colon
+        2001:db9:: - 2001:db9::ff , 200 , allowed
+        4.0.0.0-4.0.0.255, 2019 abuse, no level
+        Some, 200 , name:5.0.0.0-5.0.0.255
+        """.utf8))
+        #expect(list.ruleCount == 3)
+        for address in ["1.0.0.1", "4.0.0.1", "5.0.0.1"] { #expect(list.blocksAddress(address), "\(address)") }
+        for address in ["2.0.0.1", "3.0.0.1", "2001:db9::1"] { #expect(!list.blocksAddress(address), "\(address)") }
+    }
+
     @Test func formats() {
         let list = IPBlocklist(data: Data("""
         # comment

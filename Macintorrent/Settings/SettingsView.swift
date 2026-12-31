@@ -126,6 +126,11 @@ private struct DownloadsPane: View {
 private struct QueuePane: View {
     @Environment(SettingsStore.self) private var settings
 
+    /// Zero would quietly turn the limit off.
+    private var ratio: Binding<Double> {
+        Binding { settings.preferences.ratioLimit } set: { settings.preferences.ratioLimit = min(max($0, 0.1), 100) }
+    }
+
     var body: some View {
         @Bindable var settings = settings
         Form {
@@ -140,9 +145,9 @@ private struct QueuePane: View {
                 if settings.preferences.limitRatio {
                     LabeledContent("Ratio") {
                         HStack(spacing: 6) {
-                            TextField("Ratio", value: $settings.preferences.ratioLimit, format: .number.precision(.fractionLength(1...2)))
+                            TextField("Ratio", value: ratio, format: .number.precision(.fractionLength(1...2)))
                                 .labelsHidden().multilineTextAlignment(.trailing).frame(width: 74)
-                            Stepper("Ratio", value: $settings.preferences.ratioLimit, in: 0.1...100, step: 0.5).labelsHidden()
+                            Stepper("Ratio", value: ratio, in: 0.1...100, step: 0.5).labelsHidden()
                         }
                     }
                 }

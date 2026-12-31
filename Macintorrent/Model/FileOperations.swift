@@ -69,16 +69,17 @@ nonisolated enum DataTrasher {
 }
 
 nonisolated enum WatchFolder {
+    /// Leaves out files that haven't changed since the date given for them.
     @concurrent
-    static func scan(_ path: String) async -> [(URL, Data)] {
+    static func scan(_ path: String, skipping known: [URL: Date] = [:]) async -> [(url: URL, modified: Date, data: Data)] {
         let folder = URL(filePath: path, directoryHint: .isDirectory)
         let contents = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         return contents.compactMap { url in
             guard url.pathExtension.lowercased() == "torrent" else { return nil }
             // Something may still be writing it.
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-            guard modified.timeIntervalSinceNow < -2 else { return nil }
-            return (try? Data(contentsOf: url)).map { (url, $0) }
+            guard modified.timeIntervalSinceNow < -2, known[url] != modified else { return nil }
+            return (try? Data(contentsOf: url)).map { (url, modified, $0) }
         }
     }
 

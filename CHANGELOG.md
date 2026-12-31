@@ -4,7 +4,18 @@ Newest first.
 
 ## Unreleased
 
-Nothing yet.
+- Quick changes to which files to download, or their priority, no longer undo each other
+- Commands such as Remove and Pause only apply to selected torrents you can see, not ones hidden by a filter or search
+- Torrents added from the watched folder no longer change what's selected
+- You're told about files in the watched folder that aren't valid torrents
+- Resume All includes torrents that stopped with an error
+- Resuming a stopped torrent while its data is being verified is no longer undone when that ends
+- The seeding limit applies again after a torrent has downloaded more files
+- Double-clicking Add no longer shows an error
+- The seeding ratio in Settings can't be set to zero, which turned the limit off without saying so
+- Blocklists in DAT format can mark addresses as allowed
+- If exporting a torrent file fails, the message gives the real reason
+- If data can't be moved because of a file with the same name, the message says so
 
 ## 0.1.3 - 2026-12-31
 

@@ -256,6 +256,7 @@ std::optional<lt::tcp::endpoint> parseEndpoint(std::string const &text) {
     }
     _paused = bool(st.flags & lt::torrent_flags::paused);
     _autoManaged = bool(st.flags & lt::torrent_flags::auto_managed);
+    _stopsAfterCheck = bool(st.flags & lt::torrent_flags::stop_when_ready);
     _sequential = bool(st.flags & lt::torrent_flags::sequential_download);
     _superSeeding = bool(st.flags & lt::torrent_flags::super_seeding);
     _hasMetadata = st.has_metadata;
@@ -556,12 +557,27 @@ static bool addRange(lt::ip_filter &filter, std::string_view range) {
     return true;
 }
 
+/// DAT lines are "range , level , name". From level 127 up they are there to be let through.
+static bool isAllowedByLevel(std::string_view afterRange) {
+    auto const comma = afterRange.find(',');
+    if (comma == afterRange.npos) return false;
+    auto const level = trim(afterRange.substr(0, comma));
+    if (level.empty() || level.size() > 4 || !std::all_of(level.begin(), level.end(), [](unsigned char c) { return isdigit(c); })) return false;
+    return std::stoi(std::string(level)) >= 127;
+}
+
 static bool addLine(lt::ip_filter &filter, std::string_view line) {
     // P2P ("name:range") is by far the most common. The name can contain colons.
     if (auto colon = line.rfind(':'); colon != line.npos && addRange(filter, line.substr(colon + 1))) return true;
     // CIDR and bare ranges, then DAT ("range , level , name").
     if (addRange(filter, line)) return true;
-    if (auto comma = line.find(','); comma != line.npos && addRange(filter, line.substr(0, comma))) return true;
+    if (auto comma = line.find(','); comma != line.npos) {
+        if (isAllowedByLevel(line.substr(comma + 1))) {
+            lt::ip_filter unused;
+            if (addRange(unused, line.substr(0, comma))) return false;
+        }
+        if (addRange(filter, line.substr(0, comma))) return true;
+    }
     // P2P with IPv6, where the colons after the name belong to the address.
     if (auto colon = line.find(':'); colon != line.npos && addRange(filter, line.substr(colon + 1))) return true;
     return false;
@@ -888,7 +904,8 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
                 emit(BTEventKindStorageMoved, key, sm->storage_path());
             }
         } else if (auto *mf = lt::alert_cast<lt::storage_moved_failed_alert>(a)) {
-            emit(BTEventKindStorageMoveFailed, [self idFor:mf->handle], mf->error.message());
+            // There is no error code when something is in the way.
+            emit(BTEventKindStorageMoveFailed, [self idFor:mf->handle], mf->error ? mf->error.message() : "A file with the same name is already there");
         } else if (auto *te = lt::alert_cast<lt::torrent_error_alert>(a)) {
             emit(BTEventKindError, [self idFor:te->handle], te->error.message());
         } else if (auto *lf = lt::alert_cast<lt::listen_failed_alert>(a)) {
@@ -1106,6 +1123,7 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
 - (void)resume:(NSString *)torrentID {
     [self with:torrentID do:^(lt::torrent_handle &h) {
         h.clear_error();
+        h.unset_flags(lt::torrent_flags::stop_when_ready); // set by recheck
         h.set_flags(lt::torrent_flags::auto_managed);
     }];
 }
@@ -1113,7 +1131,7 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
 - (void)forceStart:(NSString *)torrentID {
     [self with:torrentID do:^(lt::torrent_handle &h) {
         h.clear_error();
-        h.unset_flags(lt::torrent_flags::auto_managed);
+        h.unset_flags(lt::torrent_flags::auto_managed | lt::torrent_flags::stop_when_ready);
         h.resume();
     }];
 }
@@ -1162,13 +1180,10 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
 
 - (void)setPriority:(NSInteger)priority files:(NSArray<NSNumber *> *)indexes torrent:(NSString *)torrentID {
     [self with:torrentID do:^(lt::torrent_handle &h) {
-        auto priorities = h.get_file_priorities();
+        // One by one, because reading them all back misses changes that are still being applied.
         for (NSNumber *n in indexes) {
-            size_t const i = n.unsignedIntegerValue;
-            if (i >= priorities.size()) priorities.resize(i + 1, lt::default_priority);
-            priorities[i] = lt::download_priority_t(static_cast<std::uint8_t>(priority));
+            h.file_priority(lt::file_index_t(n.intValue), lt::download_priority_t(static_cast<std::uint8_t>(priority)));
         }
-        h.prioritize_files(priorities);
     }];
 }
 
@@ -1371,24 +1386,33 @@ static std::string mappingKey(lt::portmap_transport transport, lt::port_mapping_
     return link;
 }
 
-- (NSData *)torrentFileForTorrent:(NSString *)torrentID {
-    __block NSData *result;
-    [self with:torrentID do:^(lt::torrent_handle &h) {
-        auto ti = h.torrent_file_with_hashes();
-        if (!ti) return;
+- (NSData *)torrentFileForTorrent:(NSString *)torrentID error:(NSError **)error {
+    auto h = [self handle:torrentID];
+    if (!h) {
+        if (error) *error = makeError(@"The torrent is no longer in your list.");
+        return nil;
+    }
+    try {
+        auto ti = h->torrent_file_with_hashes();
+        if (!ti) {
+            if (error) *error = makeError(@"The torrent’s metadata hasn’t been downloaded yet.");
+            return nil;
+        }
         lt::add_torrent_params atp;
         atp.ti = ti;
         atp.comment = ti->comment();
         atp.created_by = ti->creator();
         atp.creation_date = ti->creation_date();
-        for (auto const &t : h.trackers()) {
+        for (auto const &t : h->trackers()) {
             atp.trackers.push_back(t.url);
             atp.tracker_tiers.push_back(t.tier);
         }
-        for (auto const &s : h.url_seeds()) atp.url_seeds.push_back(s);
-        result = data(lt::write_torrent_file_buf(atp, {}));
-    }];
-    return result;
+        for (auto const &s : h->url_seeds()) atp.url_seeds.push_back(s);
+        return data(lt::write_torrent_file_buf(atp, {}));
+    } catch (std::exception const &e) {
+        setError(error, e);
+        return nil;
+    }
 }
 
 // MARK: Creating torrents

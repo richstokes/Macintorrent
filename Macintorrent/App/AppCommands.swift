@@ -3,8 +3,8 @@ import SwiftUI
 struct AppCommands: Commands {
     let store: TorrentStore
 
-    private var ids: Set<Torrent.ID> { store.selection }
-    private var none: Bool { store.selection.isEmpty }
+    private var ids: Set<Torrent.ID> { store.selectedIDs }
+    private var none: Bool { store.selectedIDs.isEmpty }
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {

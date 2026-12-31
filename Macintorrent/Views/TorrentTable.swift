@@ -2,7 +2,6 @@ import SwiftUI
 
 struct TorrentTable: View {
     @Environment(TorrentStore.self) private var store
-    let search: String
 
     @State private var sortOrder = [KeyPathComparator(\Torrent.queueOrder)]
     @AppStorage("columns") private var columns = TableColumnCustomization<Torrent>()
@@ -10,12 +9,7 @@ struct TorrentTable: View {
     @State private var newLabel = ""
     @State private var askingForLabel = false
 
-    private var rows: [Torrent] {
-        let filter = store.filter ?? .all
-        return store.torrents
-            .filter { filter.matches($0) && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)) }
-            .sorted(using: sortOrder)
-    }
+    private var rows: [Torrent] { store.visibleTorrents.sorted(using: sortOrder) }
 
     var body: some View {
         @Bindable var store = store
@@ -42,8 +36,8 @@ struct TorrentTable: View {
                     Button("Open Torrent File…") { OpenPanel.chooseTorrents(store) }
                     Button("Open Magnet Link…") { store.showMagnetPrompt = true }
                 }
-            } else if rows.isEmpty && !search.isEmpty {
-                ContentUnavailableView.search(text: search)
+            } else if rows.isEmpty && !store.search.isEmpty {
+                ContentUnavailableView.search(text: store.search)
             } else if rows.isEmpty && store.isReady {
                 ContentUnavailableView("Nothing Here", systemImage: store.filter?.symbol ?? "tray", description: Text("No torrents match this filter."))
             }
@@ -133,7 +127,7 @@ struct TorrentTable: View {
     @ViewBuilder
     private func menu(_ ids: Set<Torrent.ID>) -> some View {
         let chosen = store.torrents.filter { ids.contains($0.id) }
-        if chosen.contains(where: { $0.isStopped || $0.phase == .error }) {
+        if chosen.contains(where: { $0.canResume }) {
             Button("Resume", systemImage: "play") { store.resume(ids) }
         }
         if chosen.contains(where: { !$0.isStopped }) {
@@ -176,7 +170,7 @@ struct TorrentTable: View {
         Divider()
         Button("Remove…", systemImage: "trash", role: .destructive) {
             store.selection = ids
-            store.requestRemoval()
+            store.requestRemoval(ids)
         }
     }
 }

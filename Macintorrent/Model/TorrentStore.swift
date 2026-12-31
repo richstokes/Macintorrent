@@ -47,12 +47,15 @@ final class TorrentStore {
 
     var selection: Set<Torrent.ID> = []
     var filter: SidebarFilter? = .all
+    var search = ""
     var showInspector = true
     var pendingAdds: [AddRequest] = []
     var alert: UserAlert?
     var showMagnetPrompt = false
     var showCreator = false
     var showRemoveConfirmation = false
+    /// What the confirmation is about, even if the selection changes behind it.
+    private(set) var removalTargets: Set<Torrent.ID> = []
 
     @ObservationIgnored private var statuses: [Torrent.ID: EngineStatus] = [:]
     @ObservationIgnored private var library = Library()
@@ -66,6 +69,8 @@ final class TorrentStore {
     @ObservationIgnored private var watchBusy = false
     /// Watched files that couldn't be added, and when to try them again.
     @ObservationIgnored private var watchRetries: [URL: Date] = [:]
+    /// Watched files that aren't torrents, by when they were last changed.
+    @ObservationIgnored private var watchInvalid: [URL: Date] = [:]
     /// Moves under way. True for one the user asked for, false for the one after completion.
     @ObservationIgnored private var moves: [Torrent.ID: Bool] = [:]
     @ObservationIgnored private var removals: [UUID: Task<Void, Never>] = [:]
@@ -99,8 +104,14 @@ final class TorrentStore {
     func start() {
         guard pollTask == nil else { return }
         if let data = try? Data(contentsOf: AppEnvironment.libraryFile),
-           let saved = try? JSONDecoder().decode(Library.self, from: data) {
-            library = saved
+           !data.isEmpty {
+            do {
+                library = try JSONDecoder().decode(Library.self, from: data)
+            } catch {
+                // The next save would overwrite it, so keep a copy that can be repaired.
+                log.error("Could not read the library: \(error.localizedDescription, privacy: .public)")
+                try? data.write(to: AppEnvironment.libraryFile.appendingPathExtension("unreadable"), options: .atomic)
+            }
         }
         settings.onChange = { [weak self] in self?.preferencesChanged() }
         appliedAlternate = alternateActive
@@ -294,6 +305,10 @@ final class TorrentStore {
     }
 
     private func enforceSeedLimits() {
+        // There is more to download after all, so the limit counts again once that's done.
+        let restarted = torrents.filter { $0.meta.seedLimitHandled && $0.phase == .downloading && $0.status.wantedDone < $0.status.wantedSize }
+        if !restarted.isEmpty { updateMeta(Set(restarted.map(\.id))) { $0.seedLimitHandled = false } }
+
         for t in torrents where t.phase == .seeding && !t.meta.seedLimitHandled {
             let ratioLimit = t.meta.ratioLimit ?? (prefs.limitRatio ? prefs.ratioLimit : 0)
             let ratioReached = ratioLimit > 0 && t.ratio >= ratioLimit
@@ -453,6 +468,8 @@ final class TorrentStore {
     }
 
     func cancel(_ request: AddRequest) {
+        guard !request.isSettled else { return }
+        request.isSettled = true
         pendingAdds.removeAll { $0.id == request.id }
         if let id = request.previewID { Task { await engine.cancelPreview(id) } }
     }
@@ -465,8 +482,10 @@ final class TorrentStore {
     }
 
     func commit(_ request: AddRequest) async {
+        guard !request.isSettled else { return }
+        request.isSettled = true
         do {
-            try await add(request)
+            selection = [try await add(request)]
         } catch {
             showAddFailure(request, error)
         }
@@ -476,7 +495,8 @@ final class TorrentStore {
         alert = UserAlert(title: "Couldn’t add “\(request.name)”", message: error.localizedDescription)
     }
 
-    private func add(_ request: AddRequest) async throws {
+    @discardableResult
+    private func add(_ request: AddRequest) async throws -> Torrent.ID {
         // Watched files and adds without the sheet always use the folder from Settings.
         if pendingAdds.contains(where: { $0.id == request.id }) { rememberFolder(of: request) }
         pendingAdds.removeAll { $0.id == request.id }
@@ -503,11 +523,11 @@ final class TorrentStore {
             meta.label = request.label.trimmingCharacters(in: .whitespaces)
             meta.finalPath = useIncomplete ? final : nil
             setMeta(meta, for: id)
-            selection = [id]
             system.requestNotificationPermission()
             if prefs.trashTorrentFileAfterAdding, case .file(_, let url?) = request.source {
                 try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
             }
+            return id
         } catch {
             if let preview = request.previewID { await engine.cancelPreview(preview) }
             throw error
@@ -529,8 +549,13 @@ final class TorrentStore {
         defer { watchBusy = false }
         // A file that can't be marked as handled would be added over and over.
         guard FileManager.default.isWritableFile(atPath: prefs.watchFolder) else { return }
-        for (url, data) in await WatchFolder.scan(prefs.watchFolder) {
-            guard watchRetries[url].map({ $0 <= .now }) ?? true, let info = try? Metainfo(data: data) else { continue }
+        for (url, modified, data) in await WatchFolder.scan(prefs.watchFolder, skipping: watchInvalid) {
+            guard watchRetries[url].map({ $0 <= .now }) ?? true else { continue }
+            guard let info = try? Metainfo(data: data) else {
+                watchInvalid[url] = modified
+                alert = UserAlert(title: "“\(url.lastPathComponent)” isn’t a valid torrent", message: "It was left in the watched folder. Replace it with a working copy or remove it.")
+                continue
+            }
             let request = AddRequest(source: .file(data, url: nil), metainfo: info, preferences: prefs)
             do {
                 try await add(request)
@@ -550,7 +575,15 @@ final class TorrentStore {
 
     // MARK: - Actions
 
-    var selectedTorrents: [Torrent] { torrents.filter { selection.contains($0.id) } }
+    /// What the sidebar filter and the search field leave over.
+    var visibleTorrents: [Torrent] {
+        let filter = filter ?? .all
+        return torrents.filter { filter.matches($0) && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)) }
+    }
+
+    /// Commands only ever apply to what the user can see. `selection` can hold more than that.
+    var selectedTorrents: [Torrent] { visibleTorrents.filter { selection.contains($0.id) } }
+    var selectedIDs: Set<Torrent.ID> { Set(selectedTorrents.map(\.id)) }
 
     func pause(_ ids: Set<Torrent.ID>) { run { await $0.pause(Array(ids)) } }
     func resume(_ ids: Set<Torrent.ID>) { run { await $0.resume(Array(ids)) } }
@@ -561,7 +594,7 @@ final class TorrentStore {
     func setSuperSeeding(_ on: Bool, _ ids: Set<Torrent.ID>) { run { await $0.setSuperSeeding(on, Array(ids)) } }
     func setLimits(down: Int, up: Int, for id: Torrent.ID) { run { await $0.setLimits(down: down, up: up, id) } }
     func pauseAll() { pause(Set(torrents.map(\.id))) }
-    func resumeAll() { resume(Set(torrents.filter(\.isStopped).map(\.id))) }
+    func resumeAll() { resume(Set(torrents.filter(\.canResume).map(\.id))) }
 
     func moveInQueue(_ ids: Set<Torrent.ID>, by direction: Int) {
         let ordered = torrents.filter { ids.contains($0.id) }.map(\.id)
@@ -572,9 +605,11 @@ final class TorrentStore {
         Task { await action(engine) }
     }
 
-    func requestRemoval() {
-        guard !selection.isEmpty else { return }
-        if prefs.confirmRemoval { showRemoveConfirmation = true } else { remove(selection, trashData: false) }
+    func requestRemoval(_ ids: Set<Torrent.ID>? = nil) {
+        let targets = ids ?? selectedIDs
+        guard !targets.isEmpty else { return }
+        removalTargets = targets
+        if prefs.confirmRemoval { showRemoveConfirmation = true } else { remove(targets, trashData: false) }
     }
 
     func remove(_ ids: Set<Torrent.ID>, trashData: Bool) {
@@ -634,8 +669,11 @@ final class TorrentStore {
 
     func exportTorrentFile(_ torrent: Torrent) {
         Task {
-            guard let data = await engine.torrentFile(torrent.id) else {
-                alert = UserAlert(title: "Nothing to export yet", message: "The torrent’s metadata hasn’t been downloaded.")
+            let data: Data
+            do {
+                data = try await engine.torrentFile(torrent.id)
+            } catch {
+                alert = UserAlert(title: "Couldn’t export the torrent file", message: error.localizedDescription)
                 return
             }
             let panel = NSSavePanel()

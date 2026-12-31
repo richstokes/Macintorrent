@@ -20,6 +20,8 @@ final class AddRequest: Identifiable {
     var startImmediately: Bool
     var sequential = false
     @ObservationIgnored var previewID: String?
+    /// Added or cancelled. A second click can arrive before the sheet has gone.
+    @ObservationIgnored var isSettled = false
 
     init(source: Source, metainfo: Metainfo, preferences: Preferences) {
         self.source = source
