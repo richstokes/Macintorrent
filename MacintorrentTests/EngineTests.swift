@@ -88,6 +88,8 @@ struct EngineTests {
         #expect(await peer.engine.metainfo(preview)?.files.count == 2)
 
         let id = try await peer.engine.commitPreview(preview, options: AddOptions(savePath: peer.files.path(percentEncoded: false)))
+        // Slow enough that the connection is there to look at between two polls.
+        await peer.engine.setLimits(down: 2_000_000, up: 0, id)
         var sawEncrypted = false, sawPlain = false
         _ = await peer.engine.addPeer("127.0.0.1", port: seed.port, id)
         #expect(await wait(25, seed, peer) {
@@ -110,6 +112,7 @@ struct EngineTests {
         defer { for n in [seed, peer] { try? FileManager.default.removeItem(at: n.root) } }
         _ = await peer.start(.prefer)
         let id = try await peer.engine.add(file: data, options: AddOptions(savePath: peer.files.path(percentEncoded: false)))
+        await peer.engine.setLimits(down: 2_000_000, up: 0, id)
         _ = await peer.engine.addPeer("127.0.0.1", port: seed.port, id)
         var seen: Set<Bool> = []
         #expect(await wait(25, seed, peer) {

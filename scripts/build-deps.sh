@@ -19,7 +19,7 @@ DL="$BUILD_ROOT/dl"
 SRC="$BUILD_ROOT/src"
 PREFIX="$BUILD_ROOT/deps"
 # Bump RECIPE when the build flags below change.
-RECIPE=3
+RECIPE=4
 STAMP="$PREFIX/.stamp"
 WANT="lt=$LT_VERSION boost=$BOOST_VERSION ssl=$SSL_VERSION arch=$ARCH target=$MACOSX_DEPLOYMENT_TARGET recipe=$RECIPE"
 
@@ -62,10 +62,14 @@ echo "    OpenSSL $SSL_VERSION"
 tar xf "$DL/openssl-$SSL_VERSION.tar.gz" -C "$SRC"
 cd "$SRC/openssl-$SSL_VERSION"
 # openssldir points at the CA bundle macOS ships, so HTTPS trackers validate.
+# OpenSSL compiles its install folder in, so give it a neutral one and copy the result.
+SSL_HOME=/opt/macintorrent-deps
 run ./Configure "darwin64-$ARCH-cc" no-shared no-tests no-apps no-docs no-legacy no-module \
-  --prefix="$PREFIX" --libdir=lib --openssldir=/private/etc/ssl "$PATHMAP"
+  --prefix="$SSL_HOME" --libdir=lib --openssldir=/private/etc/ssl
 run make -j"$JOBS" build_libs
-run make install_dev
+run make install_dev DESTDIR="$SRC/ssl-stage"
+cp -R "$SRC/ssl-stage$SSL_HOME/include/openssl" "$PREFIX/include/"
+cp "$SRC/ssl-stage$SSL_HOME"/lib/*.a "$PREFIX/lib/"
 
 echo "    Boost $BOOST_VERSION (headers)"
 tar xf "$DL/boost-$BOOST_VERSION-b2-nodocs.tar.xz" -C "$SRC" "boost-$BOOST_VERSION/boost"
